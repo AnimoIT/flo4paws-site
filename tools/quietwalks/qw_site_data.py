@@ -50,7 +50,8 @@ OPN_KEEP = {
     "Hamlet": ("hamlet", 2), "Other Settlement": ("place", 1),
     "Woodland Or Forest": ("wood", 1),
 }
-WOOD_MIN_M = 400   # S387 ruling: only woods at least this wide (bounding box) -- walk places, not spinneys
+WOOD_MIN_M = 600   # S387 ruling: only woods at least this wide -- walk places, not spinneys. OS pads every
+                   # Open Names box to at least 500 m (1,352 of 1,727 woods near Bingham sit exactly on it)
 # Column order of the Open Names CSVs (no header row in the data files); used when the zip's
 # own header file can't be found.
 OPN_COLS = ["ID", "NAMES_URI", "NAME1", "NAME1_LANG", "NAME2", "NAME2_LANG", "TYPE", "LOCAL_TYPE",
