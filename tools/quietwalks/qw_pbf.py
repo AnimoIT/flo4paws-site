@@ -1,0 +1,481 @@
+#!/usr/bin/env python3
+"""qw_pbf.py - build Overpass-shaped Quiet Walks caches from a Geofabrik .osm.pbf (S389).
+
+The engine (quietwalks.py) reads cache/<query>_<n>.json files shaped like Overpass
+`out tags geom` answers. This writes the same files from an OSM extract, so the
+engine runs unchanged with --offline.
+
+  qw_pbf.py header PBF
+  qw_pbf.py circle PBF REGION_JSON CACHE_DIR [--storage S]
+        one cache for a region's 30 km circle, split into the engine's 9 fetch
+        tiles in Overpass order (the parity test against an Overpass build)
+  qw_pbf.py tiles  PBF REGION_JSON OUT_DIR [--zoom 9] [--margin 3000] [--storage S]
+        one cache folder per slippy-map tile (z/x/y) that the extract touches,
+        each with a tile.json for quietwalks.py's tile mode (QW_TILE)
+
+Elements are matched with the same tag rules as the engine's Overpass queries and
+kept for a box when a node lies in it, or a way segment (or a relation member
+way) crosses it, as Overpass does. Known gaps: relation members that are nodes
+get no coordinates, and relations inside relations are not expanded (neither
+matters to the engine).
+
+Standard library + pyosmium (pip install --user osmium).
+"""
+import array
+import json
+import math
+import os
+import re
+import sys
+import time
+
+import osmium
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def log(msg):
+    print(time.strftime("%H:%M:%S"), msg, flush=True)
+
+
+# ---------------------------------------------------------------- tag rules (mirror QUERIES)
+R = re.compile
+PATH_HW = R(r"^(footway|path|bridleway|track|cycleway|steps|byway)$")
+PROW = R(r"public_footpath|public_bridleway|restricted_byway|byway_open_to_all_traffic")
+F_LEIS = R(r"^(park|playground|dog_park|picnic_site|pitch|recreation_ground)$")
+F_TOUR = R(r"^(attraction|picnic_site|viewpoint|visitor_centre|camp_site|caravan_site)$")
+F_AMEN = R(r"^(cafe|pub|school|dog_toilet|animal_boarding|animal_shelter)$")
+F_LAND = R(r"^(residential|meadow|farmyard)$")
+F_BARR = R(r"^(stile|cattle_grid)$")
+F_MAJOR = R(r"^(motorway|trunk|primary|secondary|motorway_link|trunk_link|primary_link)$")
+CYCLE_RT = R(r"^(bicycle|mtb)$")
+WALK_RT = R(r"^(hiking|foot|walking)$")
+B_SPORT = R(r"shooting|clay_pigeon|target_shooting", re.I)
+B_LEIS = R(r"^(shooting_ground|shooting_range)$")
+B_MIL = R(r"^(range|danger_area)$")
+H_HIST = R(r"^(castle|manor|stately_home)$")
+H_PARKNAME = R(r"Country Park|Forest Park", re.I)
+H_PLACE = R(r"^(town|village|hamlet|suburb)$")
+
+
+def _m(rx, v):
+    return v is not None and rx.search(v) is not None
+
+
+def make_rules(region):
+    """{query: fn(kind, tags) -> bool}; kind is 'n', 'w' or 'r'. Mirrors quietwalks.QUERIES."""
+    rules = {
+        "paths": lambda k, t: k == "w" and (_m(PATH_HW, t.get("highway"))
+                                            or ("highway" in t and _m(PROW, t.get("designation")))),
+        "features": lambda k, t: (
+            t.get("amenity") == "parking" or _m(F_LEIS, t.get("leisure")) or _m(F_TOUR, t.get("tourism"))
+            or _m(F_AMEN, t.get("amenity")) or _m(F_LAND, t.get("landuse")) or t.get("leisure") == "horse_riding"
+            or t.get("building") == "stable" or (k == "n" and _m(F_BARR, t.get("barrier")))
+            or (k == "w" and _m(F_MAJOR, t.get("highway")))),
+        "bangs": lambda k, t: (_m(B_SPORT, t.get("sport")) or _m(B_LEIS, t.get("leisure"))
+                               or _m(B_MIL, t.get("military")) or t.get("landuse") == "military"),
+        "honeypots": lambda k, t: (t.get("leisure") == "nature_reserve" or _m(H_HIST, t.get("historic"))
+                                   or (t.get("leisure") == "park" and _m(H_PARKNAME, t.get("name")))
+                                   or (k == "n" and _m(H_PLACE, t.get("place")))),
+    }
+    if (region.get("extra_starts") or {}).get("trailheads"):
+        rules["trailheads"] = lambda k, t: t.get("highway") == "trailhead"
+    lc = {}
+    for cfg in (region.get("layers") or {}).values():
+        for key, vals in (cfg.get("osm_tags") or {}).items():
+            lc.setdefault(key, set()).update(vals)
+    if lc:
+        rules["landcover"] = lambda k, t: any(t.get(key) in vals for key, vals in lc.items())
+    return rules
+
+
+ROUTE_QUERIES = {"cycleroutes": CYCLE_RT, "walkroutes": WALK_RT}
+CENTER_QUERIES = {"trailheads"}           # `out tags center` instead of `out tags geom`
+
+
+# ---------------------------------------------------------------- boxes
+def seg_hits_box(a, b, box):
+    """Does segment a-b ((lat, lon) pairs) touch box (s, w, n, e)? Liang-Barsky clip."""
+    s, w, n, e = box
+    (y0, x0), (y1, x1) = a, b
+    dx, dy = x1 - x0, y1 - y0
+    t0, t1 = 0.0, 1.0
+    for p, q in ((-dx, x0 - w), (dx, e - x0), (-dy, y0 - s), (dy, n - y0)):
+        if p == 0:
+            if q < 0:
+                return False
+        else:
+            r = q / p
+            if p < 0:
+                if r > t1:
+                    return False
+                t0 = max(t0, r)
+            else:
+                if r < t0:
+                    return False
+                t1 = min(t1, r)
+    return True
+
+
+def line_hits_box(pts, box):
+    s, w, n, e = box
+    for la, lo in pts:
+        if s <= la <= n and w <= lo <= e:
+            return True
+    return any(seg_hits_box(a, b, box) for a, b in zip(pts, pts[1:]))
+
+
+def bounds(pts):
+    las = [p[0] for p in pts]
+    los = [p[1] for p in pts]
+    return min(las), min(los), max(las), max(los)
+
+
+class Boxes:
+    """The boxes elements are sorted into, with a coarse index for speed."""
+    def __init__(self, boxes):
+        self.boxes = boxes                      # [(key, (s, w, n, e))]
+        self.cell = 0.25
+        self.idx = {}
+        for i, (_, (s, w, n, e)) in enumerate(boxes):
+            for gy in range(int(math.floor(s / self.cell)), int(math.floor(n / self.cell)) + 1):
+                for gx in range(int(math.floor(w / self.cell)), int(math.floor(e / self.cell)) + 1):
+                    self.idx.setdefault((gy, gx), []).append(i)
+
+    def candidates(self, bb):
+        s, w, n, e = bb
+        out = set()
+        for gy in range(int(math.floor(s / self.cell)), int(math.floor(n / self.cell)) + 1):
+            for gx in range(int(math.floor(w / self.cell)), int(math.floor(e / self.cell)) + 1):
+                out.update(self.idx.get((gy, gx), ()))
+        res = []
+        for i in sorted(out):
+            bs, bw, bn, be = self.boxes[i][1]
+            if bb[0] <= bn and bb[2] >= bs and bb[1] <= be and bb[3] >= bw:
+                res.append(i)
+        return res
+
+    def hits_line(self, pts):
+        if not pts:
+            return []
+        return [i for i in self.candidates(bounds(pts)) if line_hits_box(pts, self.boxes[i][1])]
+
+    def hits_point(self, la, lo):
+        return [i for i in self.candidates((la, lo, la, lo))]
+
+
+def circle_boxes(region):
+    """The engine's 9 Overpass fetch boxes for a circle region (same rounding as bbox_tiles)."""
+    lat0, lon0 = region["centre"]
+    kx = 111320.0 * math.cos(math.radians(lat0))
+    ky = 110540.0
+    rad = region["radius_m"]
+    dlat, dlon = (rad + 1500) / ky, (rad + 1500) / kx
+    s, n, w, e = lat0 - dlat, lat0 + dlat, lon0 - dlon, lon0 + dlon
+    out = []
+    for i in range(3):
+        for j in range(3):
+            ts, tn = s + (n - s) * i / 3, s + (n - s) * (i + 1) / 3
+            tw, te = w + (e - w) * j / 3, w + (e - w) * (j + 1) / 3
+            out.append((i * 3 + j, (round(ts, 5), round(tw, 5), round(tn, 5), round(te, 5))))
+    return out
+
+
+def tile_bounds(z, x, y):
+    n2 = 2 ** z
+    w, e = x / n2 * 360 - 180, (x + 1) / n2 * 360 - 180
+    nlat = math.degrees(math.atan(math.sinh(math.pi * (1 - 2 * y / n2))))
+    slat = math.degrees(math.atan(math.sinh(math.pi * (1 - 2 * (y + 1) / n2))))
+    return slat, w, nlat, e
+
+
+def tile_of(z, la, lo):
+    n2 = 2 ** z
+    x = int((lo + 180) / 360 * n2)
+    y = int((1 - math.asinh(math.tan(math.radians(la))) / math.pi) / 2 * n2)
+    return x, y
+
+
+def grow(box, m):
+    s, w, n, e = box
+    dlat = m / 110540.0
+    dlon = m / (111320.0 * math.cos(math.radians((s + n) / 2)))
+    return s - dlat, w - dlon, n + dlat, e + dlon
+
+
+# ---------------------------------------------------------------- reading
+def header(pbf):
+    f = osmium.io.Reader(pbf, osmium.osm.osm_entity_bits.NOTHING)
+    h = f.header()
+    f.close()
+    b = h.box()
+    return {"timestamp": h.get("osmosis_replication_timestamp"),
+            "seq": h.get("osmosis_replication_sequence_number"),
+            "bbox": [b.bottom_left.lat, b.bottom_left.lon, b.top_right.lat, b.top_right.lon] if b.valid() else None}
+
+
+def tagdict(o):
+    return {t.k: t.v for t in o.tags}
+
+
+def way_geom(w):
+    out = []
+    for nd in w.nodes:
+        loc = nd.location
+        out.append((loc.lat, loc.lon) if loc.valid() else None)
+    return out
+
+
+NOLOC = -2 ** 31
+
+
+def pack(geo):
+    """Compact store for relation-member ways: flat array of lat/lon in 1e-7 degrees."""
+    a = array.array("i")
+    for p in geo:
+        a.extend((round(p[0] * 1e7), round(p[1] * 1e7)) if p else (NOLOC, NOLOC))
+    return a
+
+
+def unpack(a):
+    return [None if a[i] == NOLOC else (a[i] / 1e7, a[i + 1] / 1e7) for i in range(0, len(a), 2)]
+
+
+def gjson(pts):
+    return [{"lat": p[0], "lon": p[1]} if p else None for p in pts]
+
+
+def scan(pbf, rules, boxes, emit, storage):
+    """Three passes: relations (to learn member ways), nodes+ways with locations, relations again."""
+    t0 = time.time()
+    rel_rules = {q: f for q, f in rules.items() if q not in CENTER_QUERIES or True}
+    mp_members, route_members = set(), {q: set() for q in ROUTE_QUERIES}
+    n_rel = 0
+    for r in osmium.FileProcessor(pbf, osmium.osm.RELATION):
+        t = tagdict(r)
+        hit = [q for q, f in rel_rules.items() if f("r", t)]
+        if hit:
+            n_rel += 1
+            mp_members.update(m.ref for m in r.members if m.type == "w")
+        for q, rx in ROUTE_QUERIES.items():
+            if _m(rx, t.get("route")):
+                route_members[q].update(m.ref for m in r.members if m.type == "w")
+    log(f"pass 1 relations: {n_rel} matched, member ways {len(mp_members)}, route ways "
+        + ", ".join(f"{q} {len(v)}" for q, v in route_members.items()) + f" ({time.time() - t0:.0f}s)")
+
+    member_geom = {}
+    counts = {"n": 0, "w": 0, "member": 0}
+    keyf = osmium.filter.KeyFilter("highway", "amenity", "leisure", "tourism", "landuse", "building", "barrier",
+                                   "sport", "military", "historic", "place", "natural")
+
+    def on_way(w, tagged):
+        wid = w.id
+        need_m = wid in mp_members
+        rq = [q for q, s in route_members.items() if wid in s]
+        if not (tagged or need_m or rq):
+            return
+        geo = way_geom(w)
+        pts = [p for p in geo if p]
+        if need_m:
+            member_geom[wid] = pack(geo)
+            counts["member"] += 1
+        if rq:
+            hits = boxes.hits_line(pts)
+            for q in rq:
+                for i in hits:
+                    emit(i, q, ("way", wid), {"type": "way", "id": wid})
+        if tagged:
+            t = tagdict(w)
+            qs = [q for q, f in rules.items() if f("w", t)]
+            if qs:
+                counts["w"] += 1
+                hits = boxes.hits_line(pts)
+                if hits:
+                    full = {"type": "way", "id": wid, "geometry": gjson(geo), "tags": t}
+                    for q in qs:
+                        if q in CENTER_QUERIES:
+                            s, w_, n, e = bounds(pts)
+                            el = {"type": "way", "id": wid, "center": {"lat": (s + n) / 2, "lon": (w_ + e) / 2},
+                                  "tags": t}
+                        else:
+                            el = full
+                        for i in hits:
+                            emit(i, q, ("way", wid), el)
+
+    class Filtered(osmium.SimpleHandler):
+        def way(self, w):           # untagged-for-us ways: relation members only
+            on_way(w, False)
+
+    fp = (osmium.FileProcessor(pbf, osmium.osm.NODE | osmium.osm.WAY)
+          .with_locations(storage).with_filter(keyf).handler_for_filtered(Filtered()))
+    for o in fp:
+        if o.is_node():
+            t = tagdict(o)
+            qs = [q for q, f in rules.items() if f("n", t)]
+            if not qs or not o.location.valid():
+                continue
+            counts["n"] += 1
+            la, lo = o.location.lat, o.location.lon
+            hits = boxes.hits_point(la, lo)
+            for q in qs:
+                for i in hits:
+                    emit(i, q, ("node", o.id), {"type": "node", "id": o.id, "lat": la, "lon": lo, "tags": t})
+        elif o.is_way():
+            on_way(o, True)
+    log(f"pass 2 nodes+ways: {counts['n']} nodes, {counts['w']} ways matched, "
+        f"{counts['member']} member ways kept ({time.time() - t0:.0f}s)")
+
+    n_out = 0
+    for r in osmium.FileProcessor(pbf, osmium.osm.RELATION):
+        t = tagdict(r)
+        qs = [q for q, f in rel_rules.items() if f("r", t)]
+        if not qs:
+            continue
+        members, allpts, wlines = [], [], []
+        for m in r.members:
+            if m.type == "w":
+                geo = member_geom.get(m.ref)
+                geo = unpack(geo) if geo is not None else None
+                mm = {"type": "way", "ref": m.ref, "role": m.role}
+                if geo is not None:
+                    mm["geometry"] = gjson(geo)
+                    pts = [p for p in geo if p]
+                    wlines.append(pts)
+                    allpts.extend(pts)
+                members.append(mm)
+            elif m.type == "n":
+                members.append({"type": "node", "ref": m.ref, "role": m.role})
+            else:
+                members.append({"type": "relation", "ref": m.ref, "role": m.role})
+        hits = set()
+        for pts in wlines:
+            hits.update(boxes.hits_line(pts))
+        if not hits:
+            continue
+        n_out += 1
+        for q in qs:
+            if q in CENTER_QUERIES:
+                s, w_, n, e = bounds(allpts)
+                el = {"type": "relation", "id": r.id, "center": {"lat": (s + n) / 2, "lon": (w_ + e) / 2},
+                      "members": [], "tags": t}
+            else:
+                el = {"type": "relation", "id": r.id, "members": members, "tags": t}
+            for i in sorted(hits):
+                emit(i, q, ("relation", r.id), el)
+    log(f"pass 3 relations: {n_out} written ({time.time() - t0:.0f}s)")
+
+
+# ---------------------------------------------------------------- writing
+QUERY_NAMES = ["paths", "features", "cycleroutes", "walkroutes", "bangs", "honeypots", "trailheads", "landcover"]
+TYPE_ORDER = {"node": 0, "way": 1, "relation": 2}
+
+
+class Spool:
+    """Per box, per query: elements spooled to JSONL on disk, then sorted into the cache files."""
+    def __init__(self, root, names):
+        self.root, self.names, self.fh, self.n = root, names, {}, 0
+        os.makedirs(root, exist_ok=True)
+
+    def emit(self, i, q, key, el):
+        f = self.fh.get(i)
+        if f is None:
+            f = self.fh[i] = open(os.path.join(self.root, f"spool_{i}.jsonl"), "a", encoding="utf-8")
+        f.write(json.dumps([q, TYPE_ORDER[key[0]], key[1], el], separators=(",", ":"), ensure_ascii=False))
+        f.write("\n")
+        self.n += 1
+
+    def close(self):
+        for f in self.fh.values():
+            f.close()
+
+    def collect(self, i, queries):
+        """{query: [elements sorted like Overpass: nodes, ways, relations, each by id]}."""
+        out = {q: {} for q in queries}
+        fn = os.path.join(self.root, f"spool_{i}.jsonl")
+        if os.path.exists(fn):
+            with open(fn, encoding="utf-8") as f:
+                for line in f:
+                    q, to, oid, el = json.loads(line)
+                    if q in out:
+                        out[q][(to, oid)] = el
+            os.remove(fn)
+        return {q: [d[k] for k in sorted(d)] for q, d in out.items()}
+
+
+def write_cache(cache_dir, n, elements_by_q, queries):
+    os.makedirs(cache_dir, exist_ok=True)
+    for q in queries:
+        with open(os.path.join(cache_dir, f"{q}_{n}.json"), "w", encoding="utf-8") as f:
+            json.dump({"elements": elements_by_q.get(q, [])}, f, separators=(",", ":"), ensure_ascii=False)
+
+
+def arg(name, default):
+    if name in sys.argv:
+        return sys.argv[sys.argv.index(name) + 1]
+    return default
+
+
+def main():
+    if len(sys.argv) < 3:
+        raise SystemExit(__doc__)
+    mode, pbf = sys.argv[1], sys.argv[2]
+    if mode == "header":
+        print(json.dumps(header(pbf)))
+        return
+    with open(sys.argv[3], encoding="utf-8") as f:
+        region = json.load(f)
+    out = sys.argv[4]
+    storage = arg("--storage", "flex_mem")
+    rules = make_rules(region)
+    queries = [q for q in QUERY_NAMES if q in rules or q in ROUTE_QUERIES]
+    t0 = time.time()
+    hdr = header(pbf)
+    log(f"qw_pbf {mode}: {pbf} timestamp {hdr['timestamp']}, queries {queries}, storage {storage}")
+    if mode == "circle":
+        boxes = circle_boxes(region)
+        spool = Spool(out, queries)
+        scan(pbf, rules, Boxes([(k, b) for k, b in boxes]), spool.emit, storage)
+        spool.close()
+        for i, (k, _) in enumerate(boxes):
+            write_cache(out, k, spool.collect(i, queries), queries)
+        with open(os.path.join(out, "pbf_source.json"), "w") as f:
+            json.dump({"pbf": os.path.abspath(pbf), **hdr}, f)
+    elif mode == "tiles":
+        z = int(arg("--zoom", "9"))
+        margin = float(arg("--margin", "3000"))
+        bb = hdr["bbox"]
+        if "--bbox" in sys.argv:
+            bb = [float(v) for v in arg("--bbox", "").split(",")]
+        x0, y1 = tile_of(z, bb[0], bb[1])
+        x1, y0 = tile_of(z, bb[2], bb[3])
+        keys = [(x, y) for x in range(x0, x1 + 1) for y in range(y0, y1 + 1)]
+        boxes = [((x, y), grow(tile_bounds(z, x, y), margin)) for x, y in keys]
+        log(f"{len(keys)} z{z} tiles x {x0}-{x1}, y {y0}-{y1}, margin {margin:.0f} m")
+        spool_root = os.path.join(out, "_spool")
+        spool = Spool(spool_root, queries)
+        scan(pbf, rules, Boxes(boxes), spool.emit, storage)
+        spool.close()
+        written = 0
+        for i, (x, y) in enumerate(keys):
+            els = spool.collect(i, queries)
+            if not els.get("paths"):
+                continue
+            d = os.path.join(out, f"{z}_{x}_{y}")
+            write_cache(os.path.join(d, "cache"), 0, els, queries)
+            for k in range(1, 9):                      # the engine reads 9 fetch tiles; keep 1-8 empty
+                write_cache(os.path.join(d, "cache"), k, {}, queries)
+            s, w, n, e = tile_bounds(z, x, y)
+            with open(os.path.join(d, "tile.json"), "w") as f:
+                json.dump({"z": z, "x": x, "y": y, "core": [s, w, n, e], "centre": [(s + n) / 2, (w + e) / 2],
+                           "margin_m": margin, "pbf_timestamp": hdr["timestamp"],
+                           "counts": {q: len(v) for q, v in els.items()}}, f)
+            written += 1
+        os.rmdir(spool_root) if not os.listdir(spool_root) else None
+        log(f"wrote {written} tile caches (tiles with paths)")
+    else:
+        raise SystemExit(__doc__)
+    log(f"done in {time.time() - t0:.0f}s, {spool.n} element copies spooled")
+
+
+if __name__ == "__main__":
+    main()
