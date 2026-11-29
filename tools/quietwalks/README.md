@@ -15,7 +15,7 @@ to `--region uk`; `qw_refresh.py` and `qw_freshness.py` have no default and requ
 | `python3 quietwalks.py --offline` | Same, from `cache/` only. |
 | `python3 quietwalks.py --offline --export /var/www/quietwalks-data/v1` | Also write the public finder data: trigger values per path in 10 km chunks, start points, `index.json`. No personal ratings are exported. |
 | `python3 qw_site_data.py postcodes /var/www/quietwalks-data` | OS Code-Point Open → one JSON per postcode district inside the coverage. |
-| `python3 qw_site_data.py placenames /var/www/quietwalks-data` | OS Open Names → `postcodes/_places.json`: towns, villages, hamlets, suburbs, woods and hills inside the coverage, for the UK place-name search (S387). `all` builds it straight after the postcodes, so the quarterly postcode publish and qw-swap carry it unchanged (qw-swap's postcode count rises by 5, the file's top-level keys). |
+| `python3 qw_site_data.py placenames /var/www/quietwalks-data` | OS Open Names → `postcodes/_places.json`: towns, villages, hamlets, suburbs and woods at least 400 m across inside the coverage, for the UK place-name search (S387). `all` builds it straight after the postcodes, so the quarterly postcode publish and qw-swap carry it unchanged (qw-swap's postcode count rises by 5, the file's top-level keys). |
 | `python3 qw_site_data.py basemap /var/www/quietwalks-data` | Protomaps daily build → `basemap.pmtiles` for the coverage (pmtiles CLI fetched into `bin/`). |
 
 nginx serves `/var/www/quietwalks-data/` at `/walks/finder-data/` (see

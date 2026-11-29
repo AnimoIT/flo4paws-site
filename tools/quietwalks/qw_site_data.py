@@ -48,8 +48,9 @@ OPN_URL = "https://api.os.uk/downloads/v1/products/OpenNames/downloads?area=GB&f
 OPN_KEEP = {
     "City": ("city", 6), "Town": ("town", 5), "Suburban Area": ("suburb", 4), "Village": ("village", 3),
     "Hamlet": ("hamlet", 2), "Other Settlement": ("place", 1),
-    "Woodland Or Forest": ("wood", 1), "Hill Or Mountain": ("hill", 0),
+    "Woodland Or Forest": ("wood", 1),
 }
+WOOD_MIN_M = 400   # S387 ruling: only woods at least this wide (bounding box) -- walk places, not spinneys
 # Column order of the Open Names CSVs (no header row in the data files); used when the zip's
 # own header file can't be found.
 OPN_COLS = ["ID", "NAMES_URI", "NAME1", "NAME1_LANG", "NAME2", "NAME2_LANG", "TYPE", "LOCAL_TYPE",
@@ -150,7 +151,7 @@ def _download_once(url, cache, what):
 
 
 def build_placenames(out_dir):
-    """UK place search (S387): towns, villages, hamlets, suburbs, woods and hills inside the
+    """UK place search (S387): towns, villages, hamlets, suburbs and larger woods inside the
     coverage, from OS Open Names, written as postcodes/_places.json so the quarterly postcode
     publish and swap carry it with no change to qw-swap. Format:
       {"format": 1, "source": ..., "fields": [...], "places": [[name, area, lat, lon, kind, rank], ...]}
@@ -171,7 +172,7 @@ def build_placenames(out_dir):
                 cols = [c.strip() for c in first]
         ix = {c: i for i, c in enumerate(cols)}
         need = ["NAME1", "LOCAL_TYPE", "GEOMETRY_X", "GEOMETRY_Y", "COUNTY_UNITARY", "DISTRICT_BOROUGH",
-                "POPULATED_PLACE"]
+                "POPULATED_PLACE", "MBR_XMIN", "MBR_YMIN", "MBR_XMAX", "MBR_YMAX"]
         missing = [c for c in need if c not in ix]
         if missing:
             raise SystemExit("placenames: header lacks " + ", ".join(missing))
@@ -198,6 +199,14 @@ def build_placenames(out_dir):
                     if not nm:
                         continue
                     kind, rank = keep
+                    if kind == "wood":
+                        try:
+                            span = max(float(r[ix["MBR_XMAX"]]) - float(r[ix["MBR_XMIN"]]),
+                                       float(r[ix["MBR_YMAX"]]) - float(r[ix["MBR_YMIN"]]))
+                        except ValueError:
+                            continue
+                        if span < WOOD_MIN_M:
+                            continue
                     # what to show after the name: the town a suburb or wood belongs to, else the county
                     area = r[ix["COUNTY_UNITARY"]].strip() or r[ix["DISTRICT_BOROUGH"]].strip()
                     pp = r[ix["POPULATED_PLACE"]].strip()
