@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Quiet Walk Finder for Nervous Dogs — Nottinghamshire | Flo 4 Paws</title>
-<meta name="description" content="Enter your postcode and find quieter dog walks near you, scored for what worries your dog: other dogs and people, livestock, bikes, bangs and traffic.">
+<meta name="description" content="Enter your postcode or town and find quieter dog walks near you, scored for what worries your dog: other dogs and people, livestock, bikes, bangs and traffic.">
 <link rel="canonical" href="https://www.flo4paws.co.uk/walks/quiet-walk-finder/">
 <meta name="robots" content="index,follow,max-image-preview:large">
 <meta name="theme-color" content="#50E3C2">
@@ -13,7 +13,7 @@
 <meta property="og:locale" content="en_GB">
 <meta property="og:url" content="https://www.flo4paws.co.uk/walks/quiet-walk-finder/">
 <meta property="og:title" content="Quiet Walk Finder for Nervous Dogs — Nottinghamshire | Flo 4 Paws">
-<meta property="og:description" content="Enter your postcode and find quieter dog walks near you, scored for what worries your dog: other dogs and people, livestock, bikes, bangs and traffic.">
+<meta property="og:description" content="Enter your postcode or town and find quieter dog walks near you, scored for what worries your dog: other dogs and people, livestock, bikes, bangs and traffic.">
 <meta property="og:image" content="https://www.flo4paws.co.uk/img/flo-with-labrador.jpg">
 <meta name="twitter:card" content="summary_large_image">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -59,7 +59,7 @@
       "operatingSystem": "Any",
       "isAccessibleForFree": true,
       "areaServed": "Nottinghamshire, Leicestershire, Lincolnshire",
-      "description": "Finds quieter dog walks near a postcode, scored for the things that worry nervous dogs."
+      "description": "Finds quieter dog walks near a postcode or town, scored for the things that worry nervous dogs."
     }
   ]
 }</script>
@@ -92,20 +92,21 @@ gtag("config","G-SSKB2MX887",f4pCfg);
 </div></section>
 
 <section class="qwf-section"><div class="wrap">
-  <p class="measure lede">Tell me your postcode and what your dog finds hard, and the map shows
+  <p class="measure lede">Tell me your postcode or town and what your dog finds hard, and the map shows
   which paths are likely to be calmer, and the best places to park and start.</p>
 
   <div class="qwf" id="qwf">
     <form class="qwf-panel" id="qwf-form" autocomplete="off" novalidate>
       <div class="field">
-        <label for="qwf-postcode">Your postcode</label>
+        <label for="qwf-postcode">Your postcode or town</label>
         <div class="qwf-row">
-          <input id="qwf-postcode" name="postcode" inputmode="text" autocapitalize="characters"
-                 placeholder="e.g. NG13 8AB" maxlength="9" aria-describedby="qwf-privacy">
+          <input id="qwf-postcode" name="postcode" inputmode="text" autocapitalize="words"
+                 placeholder="e.g. NG13 8AB or Bingham" maxlength="60" aria-describedby="qwf-privacy">
           <button class="btn" type="submit">Find walks</button>
         </div>
+        <div class="qwf-choices" id="qwf-choices"></div>
         <button class="qwf-link" type="button" id="qwf-locate">Or use my location</button>
-        <p class="qwf-fine" id="qwf-privacy">Your postcode and location stay on your device. Nothing you
+        <p class="qwf-fine" id="qwf-privacy">What you type and your location stay on your device. Nothing you
         enter here is sent to me or stored.</p>
       </div>
 
@@ -153,7 +154,7 @@ gtag("config","G-SSKB2MX887",f4pCfg);
 
   <p class="qwf-fine qwf-attrib" id="qwf-attrib">Map data &copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>
   contributors (ODbL). Crop data: Rural Payments Agency, Crop Map of England 2024, Open Government
-  Licence. Postcodes: Ordnance Survey Code-Point Open, &copy; Crown copyright and database right;
+  Licence. Postcodes and place names: Ordnance Survey Code-Point Open and OS Open Names, &copy; Crown copyright and database right;
   Royal Mail and National Statistics data &copy; Crown copyright. Basemap by
   <a href="https://protomaps.com">Protomaps</a>. Path scores are a database derived from
   OpenStreetMap and available under the ODbL on request.</p>

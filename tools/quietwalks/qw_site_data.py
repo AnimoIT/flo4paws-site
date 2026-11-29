@@ -4,6 +4,7 @@
   python3 qw_site_data.py postcodes OUT_DIR   # OS Code-Point Open -> OUT_DIR/postcodes/<OUTWARD>.json
   python3 qw_site_data.py basemap OUT_DIR     # Protomaps daily build -> OUT_DIR/basemap.pmtiles
   python3 qw_site_data.py communes OUT_DIR    # geo.api.gouv.fr -> OUT_DIR/communes.json (French regions)
+  python3 qw_site_data.py placenames OUT_DIR  # OS Open Names -> OUT_DIR/postcodes/_places.json (UK place search)
   python3 qw_site_data.py all OUT_DIR         # the region's place file(s) + basemap
   python3 qw_site_data.py --region uk all OUT_DIR   # any of the above, for one region (default uk)
 
@@ -12,6 +13,8 @@ Pure standard library, plus the pmtiles CLI binary it downloads into ./bin.
 Postcodes: Contains OS data (c) Crown copyright and database right; Royal Mail data
 (c) Royal Mail copyright and database right; National Statistics data (c) Crown
 copyright and database right. Open Government Licence.
+Place names: Contains OS data (c) Crown copyright and database right, OS Open Names,
+Open Government Licence.
 Communes: API Decoupage administratif (geo.api.gouv.fr), Etalab / La Poste / IGN,
 Licence Ouverte 2.0.
 """
@@ -40,6 +43,22 @@ import quietwalks as qw  # noqa: E402
 
 UA = {"User-Agent": "quietwalks-site/1.0 (personal/Flo4Paws)"}
 CPO_URL = "https://api.os.uk/downloads/v1/products/CodePointOpen/downloads?area=GB&format=CSV&redirect"
+OPN_URL = "https://api.os.uk/downloads/v1/products/OpenNames/downloads?area=GB&format=CSV&redirect"
+# S387: OS Open Names LOCAL_TYPE -> (kind shown to the visitor, rank for sorting matches)
+OPN_KEEP = {
+    "City": ("city", 6), "Town": ("town", 5), "Suburban Area": ("suburb", 4), "Village": ("village", 3),
+    "Hamlet": ("hamlet", 2), "Other Settlement": ("place", 1),
+    "Woodland Or Forest": ("wood", 1), "Hill Or Mountain": ("hill", 0),
+}
+# Column order of the Open Names CSVs (no header row in the data files); used when the zip's
+# own header file can't be found.
+OPN_COLS = ["ID", "NAMES_URI", "NAME1", "NAME1_LANG", "NAME2", "NAME2_LANG", "TYPE", "LOCAL_TYPE",
+            "GEOMETRY_X", "GEOMETRY_Y", "MOST_DETAIL_VIEW_RES", "LEAST_DETAIL_VIEW_RES",
+            "MBR_XMIN", "MBR_YMIN", "MBR_XMAX", "MBR_YMAX", "POSTCODE_DISTRICT", "POSTCODE_DISTRICT_URI",
+            "POPULATED_PLACE", "POPULATED_PLACE_URI", "POPULATED_PLACE_TYPE", "DISTRICT_BOROUGH",
+            "DISTRICT_BOROUGH_URI", "DISTRICT_BOROUGH_TYPE", "COUNTY_UNITARY", "COUNTY_UNITARY_URI",
+            "COUNTY_UNITARY_TYPE", "REGION", "REGION_URI", "COUNTRY", "COUNTRY_URI",
+            "RELATED_SPATIAL_OBJECT", "SAME_AS_DBPEDIA", "SAME_AS_GEONAMES"]
 EXTRA_KM = 5            # postcodes this far beyond the path coverage still resolve
 GEO_API = "https://geo.api.gouv.fr/departements/{d}/communes?fields=nom,code,codesPostaux,centre,population&format=json"
 BASEMAP_EXTRA_KM = 10   # basemap a little wider than the paths
@@ -118,6 +137,96 @@ def build_postcodes(out_dir):
     log(f"postcodes: read {rows} rows, wrote {n} postcodes in {len(books)} district files")
 
 
+def _download_once(url, cache, what):
+    if not os.path.exists(cache):
+        log(f"downloading {what}")
+        data = fetch(url)
+        if len(data) < 1_000_000 or data[:2] != b"PK":          # S369-E2: never trust a download blindly
+            raise SystemExit(f"{what}: download is {len(data)} bytes and not a zip; nothing written")
+        with open(cache + ".tmp", "wb") as f:
+            f.write(data)
+        os.replace(cache + ".tmp", cache)
+    return cache
+
+
+def build_placenames(out_dir):
+    """UK place search (S387): towns, villages, hamlets, suburbs, woods and hills inside the
+    coverage, from OS Open Names, written as postcodes/_places.json so the quarterly postcode
+    publish and swap carry it with no change to qw-swap. Format:
+      {"format": 1, "source": ..., "fields": [...], "places": [[name, area, lat, lon, kind, rank], ...]}
+    """
+    if qw.REGION["places"] != "codepoint":
+        raise SystemExit(f"placenames: region {qw.REGION_ID} uses place source {qw.REGION['places']!r}")
+    cache = _download_once(OPN_URL, os.path.join(qw.CACHE, "opname_csv_gb.zip"), "OS Open Names (CSV, about 100 MB)")
+    E0, N0 = latlon_to_bng_approx(qw.CENTRE_LAT, qw.CENTRE_LON)
+    lim = qw.RADIUS_M + EXTRA_KM * 1000
+    seen, kept = 0, {}
+    with zipfile.ZipFile(cache) as z:
+        cols = OPN_COLS
+        hdr = [n for n in z.namelist() if n.lower().endswith("header.csv")]
+        if hdr:
+            with z.open(hdr[0]) as fh:
+                first = next(csv.reader(io.TextIOWrapper(fh, encoding="utf-8-sig", errors="replace")), None)
+            if first and "NAME1" in first and "LOCAL_TYPE" in first:
+                cols = [c.strip() for c in first]
+        ix = {c: i for i, c in enumerate(cols)}
+        need = ["NAME1", "LOCAL_TYPE", "GEOMETRY_X", "GEOMETRY_Y", "COUNTY_UNITARY", "DISTRICT_BOROUGH",
+                "POPULATED_PLACE"]
+        missing = [c for c in need if c not in ix]
+        if missing:
+            raise SystemExit("placenames: header lacks " + ", ".join(missing))
+        names = [n for n in z.namelist() if n.lower().endswith(".csv") and "/data/" in "/" + n.lower()]
+        if not names:
+            raise SystemExit("no DATA/*.csv files in the Open Names zip: " + ", ".join(z.namelist()[:10]))
+        width = max(ix[c] for c in need) + 1
+        for name in names:
+            with z.open(name) as fh:
+                for r in csv.reader(io.TextIOWrapper(fh, encoding="utf-8", errors="replace")):
+                    seen += 1
+                    if len(r) < width:
+                        continue
+                    keep = OPN_KEEP.get(r[ix["LOCAL_TYPE"]])
+                    if not keep:
+                        continue
+                    try:
+                        E, N = float(r[ix["GEOMETRY_X"]]), float(r[ix["GEOMETRY_Y"]])
+                    except ValueError:
+                        continue
+                    if (E - E0) ** 2 + (N - N0) ** 2 > lim * lim:
+                        continue
+                    nm = r[ix["NAME1"]].strip()
+                    if not nm:
+                        continue
+                    kind, rank = keep
+                    # what to show after the name: the town a suburb or wood belongs to, else the county
+                    area = r[ix["COUNTY_UNITARY"]].strip() or r[ix["DISTRICT_BOROUGH"]].strip()
+                    pp = r[ix["POPULATED_PLACE"]].strip()
+                    if kind in ("suburb", "wood", "hill") and pp and pp != nm:
+                        area = pp
+                    near = kept.setdefault((nm.lower(), kind), [])   # same name and kind within 2 km: one entry
+                    if any((E - e) ** 2 + (N - n) ** 2 < 2000 ** 2 for e, n, _ in near):
+                        continue
+                    la, lo = qw.bng_to_latlon(E, N)
+                    near.append((E, N, [nm, area, round(la, 5), round(lo, 5), kind, rank]))
+    rows = sorted((p for near in kept.values() for _, _, p in near), key=lambda p: (-p[5], p[0]))
+    if len(rows) < 50:
+        raise SystemExit(f"placenames: only {len(rows)} places inside the coverage; nothing written")
+    doc = {"format": 1, "region": qw.REGION_ID,
+           "source": "Contains OS data (c) Crown copyright and database right. OS Open Names, Open Government Licence.",
+           "fields": ["name", "area", "lat", "lon", "kind", "rank"], "places": rows}
+    dest_dir = os.path.join(out_dir, "postcodes")
+    os.makedirs(dest_dir, exist_ok=True)
+    tmp = os.path.join(dest_dir, "_places.json.tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(doc, f, separators=(",", ":"), ensure_ascii=False)
+    os.replace(tmp, os.path.join(dest_dir, "_places.json"))
+    by = {}
+    for p in rows:
+        by[p[4]] = by.get(p[4], 0) + 1
+    log(f"placenames: read {seen} rows, kept {len(rows)} within {lim / 1000:.0f} km: "
+        + ", ".join(f"{k} {v}" for k, v in sorted(by.items())))
+
+
 def build_communes(out_dir):
     """French place search: one communes.json of [name, insee, [postcodes], lat, lon, population]."""
     if qw.REGION["places"] != "communes":
@@ -161,6 +270,7 @@ def build_places(out_dir):
         build_communes(out_dir)
     else:
         build_postcodes(out_dir)
+        build_placenames(out_dir)      # after postcodes: build_postcodes replaces the postcodes folder
 
 
 def pmtiles_bin():
@@ -217,12 +327,14 @@ def build_basemap(out_dir):
 
 
 def main():
-    if len(sys.argv) != 3 or sys.argv[1] not in ("postcodes", "communes", "basemap", "all"):
+    if len(sys.argv) != 3 or sys.argv[1] not in ("postcodes", "placenames", "communes", "basemap", "all"):
         raise SystemExit(__doc__)
     what, out_dir = sys.argv[1], sys.argv[2]
     os.makedirs(out_dir, exist_ok=True)
     if what == "postcodes":
         build_postcodes(out_dir)
+    if what == "placenames":
+        build_placenames(out_dir)
     if what == "communes":
         build_communes(out_dir)
     if what == "all":

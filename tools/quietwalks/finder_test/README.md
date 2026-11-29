@@ -11,6 +11,10 @@ and prints a record of everything the page shows. The record must not change.
     node harness.js ../../../build/walks/quiet-walk-finder/index.html ../../../build/walks/finder/finder.js /tmp/uk_fx.json > /tmp/rec.json
     sha256sum /tmp/rec.json                   # must equal UK_RECORD_SHA256 below
 
-UK_RECORD_SHA256 is the record of the pre-S373 finder.js (391fd1c lineage), which the
-S373 shared core reproduces byte for byte.
-UK_RECORD_SHA256: f777b246c1430235def54c2df47afe7ec6d0339625b6188bd775a41930a2db5e
+UK_RECORD_SHA256 was first the record of the pre-S373 finder.js (391fd1c lineage), which the
+S373 shared core reproduced byte for byte (f777b246…). S387 (place-name search) changed it on
+purpose, in exactly two ways: the page's attribution names OS Open Names, and the `XX1` step
+now also tries `postcodes/XX1.json` (a district) and `postcodes/_places.json` (a place) before
+showing the same "doesn't look like a UK postcode" message. Every status, list, marker and map
+layer is otherwise identical.
+UK_RECORD_SHA256: 122ee68e2982b5d8515847feb467f414c95204927a296bb39c5d96a7fc5592b8
