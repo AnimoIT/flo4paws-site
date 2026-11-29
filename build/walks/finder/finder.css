@@ -49,3 +49,9 @@
 .qwf-bar{display:grid;grid-template-columns:5.5rem 6rem;align-items:center;gap:.4rem;font-size:.75rem;margin-top:.2rem}
 .qwf-bar i{display:block;height:6px;background:#e69500;border-radius:3px;min-width:1px}
 .maplibregl-popup-content{font-family:"Karla",sans-serif;font-size:.85rem}
+/* S387: pick list when a place name matches more than one place */
+.qwf-choices{display:flex;flex-direction:column;gap:.35rem;margin:.55rem 0 0}
+.qwf-choices:empty{display:none}
+.qwf-choice{text-align:left;background:#fff;border:1px solid var(--rule);border-radius:8px;padding:.45rem .7rem;
+  font:inherit;font-size:.92rem;color:var(--forest-deep);cursor:pointer}
+.qwf-choice:hover,.qwf-choice:focus-visible{border-color:var(--forest);background:var(--mint-wash)}

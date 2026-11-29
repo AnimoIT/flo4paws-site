@@ -1,6 +1,7 @@
 /* Flo 4 Paws Quiet Walk Finder: shared core (UK and France).
    Data: <data>/index.json, chunks/<k>.json, starts.json, built by the quietwalks pipeline;
-   UK places: /walks/finder-data/postcodes/<OUTWARD>.json.
+   UK places: /walks/finder-data/postcodes/<OUTWARD>.json, and (S387) town, village and
+   wood names in /walks/finder-data/postcodes/_places.json, searched in the browser.
    Everything a visitor types stays in the browser: only the postcode district
    file (e.g. NG13.json) or the region's place file is requested.
    Analytics (14 Nov 2026): four GA events say only that something happened --
@@ -16,6 +17,7 @@
   var CFG = window.QWF || {};
   var DATA = CFG.data || "/walks/finder-data/v1/";
   var PC = "/walks/finder-data/postcodes/";
+  var PLACES = PC + "_places.json";   // S387: UK place-name search (built by qw_site_data.py placenames)
   var BASEMAP = CFG.basemap || "/walks/finder-data/basemap.pmtiles";
   var ASSETS = CFG.assets || "/walks/finder/";
   var GREEN = 75, AMBER = 55;
@@ -39,6 +41,11 @@
     lookingUp: function (s) { return "Looking up " + s + "…"; },
     noPostcode: "I couldn't find that postcode. Check it, or use your location instead.",
     lookupFailed: "Sorry, the postcode lookup didn't load. Please try again.",
+    placeNotFound: function (q) {
+      return "I couldn't find \u201c" + q + "\u201d in the area this map covers. Try a nearby town or village, or a postcode.";
+    },
+    choosePlace: "Which one do you mean?",
+    placeKinds: { wood: "wood", hill: "hill" },
     notCovered: function (idx) {
       return "Sorry, the finder doesn't cover that area yet. It currently covers about " +
         Math.round(idx.radius_m / 1609) + " miles around Bingham, Nottinghamshire.";
@@ -196,6 +203,77 @@
   }
 
   function notCovered() { return T.notCovered(state.index); }
+
+  // S387: one box for a postcode, a postcode district (NG13) or a place name. A full postcode
+  // takes exactly the old path. Anything else is tried as a district, then as a place; if the
+  // place file isn't published (or doesn't load) the visitor gets the old "not a postcode" message.
+  function placeNorm(s) {
+    return String(s).normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase()
+      .replace(/\bsaint\b/g, "st").replace(/\bst\./g, "st").replace(/&/g, " and ")
+      .replace(/['\u2019]/g, "").replace(/[-,.]/g, " ").replace(/\s+/g, " ").trim();
+  }
+
+  function choicesBox() { return $("qwf-choices"); }
+  function clearChoices() { var b = choicesBox(); if (b) b.innerHTML = ""; }
+
+  function loadPlaces() {
+    if (state.places !== undefined) return Promise.resolve(state.places);
+    return getJSON(PLACES).then(function (doc) {
+      state.places = doc.places.map(function (p) { return { p: p, n: placeNorm(p[0]) }; });
+      return state.places;
+    }, function () {
+      return null;   // not cached: a later search tries again
+    });
+  }
+
+  function placeLabel(p) {
+    var kind = T.placeKinds[p[4]];
+    return p[0] + (kind ? " (" + kind + ")" : "") + (p[1] ? ", " + p[1] : "");
+  }
+
+  function goPlace(p) { clearChoices(); setPoint([p[2], p[3]], p[0], "place"); }
+
+  function findPlaceName(raw) {
+    loadPlaces().then(function (list) {
+      if (!list) { status(T.notPostcode, true); return; }
+      var n = placeNorm(raw), hits;
+      if (!n) { status(T.notPostcode, true); return; }
+      hits = list.filter(function (x) { return x.n === n; });
+      if (!hits.length) hits = list.filter(function (x) { return x.n.indexOf(n) === 0; });
+      if (!hits.length && n.length >= 3) hits = list.filter(function (x) { return x.n.indexOf(" " + n) >= 0; });
+      if (!hits.length) { status(T.placeNotFound(String(raw).trim()), true); return; }
+      hits.sort(function (a, b) { return b.p[5] - a.p[5] || (a.p[0] < b.p[0] ? -1 : a.p[0] > b.p[0] ? 1 : 0); });
+      var box = choicesBox();
+      if (hits.length === 1 || !box) { goPlace(hits[0].p); return; }
+      status(T.choosePlace);
+      hits.slice(0, 8).forEach(function (h) {
+        var b = document.createElement("button");
+        b.type = "button"; b.className = "qwf-choice";
+        b.textContent = placeLabel(h.p);
+        b.addEventListener("click", function () { goPlace(h.p); });
+        box.appendChild(b);
+      });
+    });
+  }
+
+  function findDistrict(outward, raw) {
+    getJSON(PC + outward + ".json").then(function (book) {
+      var la = 0, lo = 0, k = 0;
+      Object.keys(book).forEach(function (pc) { la += book[pc][0]; lo += book[pc][1]; k++; });
+      if (!k) { findPlaceName(raw); return; }
+      setPoint([la / k, lo / k], outward, "district");
+    }, function () {
+      findPlaceName(raw);   // not a district we cover: maybe it is a place name
+    });
+  }
+
+  function findAny(raw) {
+    clearChoices();
+    if (normalisePostcode(raw)) { findPostcode(raw); return; }
+    var out = String(raw || "").toUpperCase().replace(/\s+/g, "");
+    if (/^[A-Z]{1,2}[0-9][A-Z0-9]?$/.test(out)) { findDistrict(out, raw); return; }
+    findPlaceName(raw);
+  }
 
   function useLocation() {
     if (!navigator.geolocation) { status(T.noGeo, true); return; }
@@ -381,7 +459,7 @@
 
   function begin() {
     buildSliders();
-    var find = CFG.findPlace ? function (raw) { CFG.findPlace(raw, api); } : findPostcode;
+    var find = CFG.findPlace ? function (raw) { CFG.findPlace(raw, api); } : findAny;
     $("qwf-form").addEventListener("submit", function (e) { e.preventDefault(); find($(CFG.searchInput || "qwf-postcode").value); });
     $("qwf-locate").addEventListener("click", useLocation);
     $("qwf-quietonly").addEventListener("change", function () { refresh(false); });
