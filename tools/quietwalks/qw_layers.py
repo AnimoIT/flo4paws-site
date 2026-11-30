@@ -12,14 +12,19 @@ unchanged with --offline (the same idea as qw_pbf.py for OSM).
   qw_layers.py tiles  REGION_JSON TILES_DIR --gpkg DIR [--layers ...]
         every TILES_DIR/<z_x_y>/tile.json written by qw_pbf.py tiles: all features in
         box 0 (the engine's whole fetch area round the tile centre), boxes 1-8 empty
+  qw_layers.py wfs-store REGION_JSON STORE_DIR [--layers forest]
+        one national pull of each region WFS layer that has no bulk download (ONF public
+        forests, S391 ruling Q-F2), paged exactly as the engine's fetch_wfs (5000 a page,
+        same SORTBY, EPSG:4326, no BBOX), into STORE_DIR/<layer>.jsonl, one feature a line
+        in the engine's cache form. Put STORE_DIR under --gpkg and circle/tiles cut it
 
 Bulk sources (found by file name anywhere under --gpkg):
   RPG_Parcelles.gpkg (RPG 4.0, one per region; several allowed)  -> crops (rpg_*),
       RPG.LATEST:parcelles_graphiques layers (code_group filter), prairies permanentes (pp = 1)
   *masque*foret*.gpkg (any case)                                -> IGNF_MASQUE-FORET layers
   *cog-carto*.gpkg, not PE/PLUS (Admin Express COG CARTO, table departement) -> ADMINEXPRESS ... departement
-A layer with no bulk source here (ONF public forests) is left alone: its WFS cache is
-used as before. GeoPackage geometry is read in pure Python; Lambert-93 is converted
+  <layer>.jsonl written by wfs-store (layer name with ':' as '__')  -> that WFS layer
+A layer with neither (no store yet) is left alone: its WFS cache is used as before. GeoPackage geometry is read in pure Python; Lambert-93 is converted
 with IGN's own formulas (GRS80; RGF93 is WGS84 to well under a metre).
 
 Standard library only.
@@ -34,6 +39,8 @@ import sqlite3
 import struct
 import sys
 import time
+import urllib.parse
+import urllib.request
 
 # ---------------------------------------------------------------- Lambert-93 (IGN NTG_71, ALG0001-0004)
 E = 0.0818191910428158          # GRS80 first eccentricity
@@ -292,6 +299,138 @@ def features(gpkgs, box, where, params, idcol, props):
             yield fid, {p: (row[2 + keep.index(p)] if p in keep else None) for p in props}, polys
 
 
+# ---------------------------------------------------------------- national WFS store (S391, Q-F2)
+WFS_URL = "https://data.geopf.fr/wfs/ows"        # quietwalks.RPG_WFS
+WFS_PAGE = 5000                                  # quietwalks.WFS_PAGE
+WFS_GAP = 5.0                                    # seconds between requests (S390-F2)
+
+
+def store_name(layer):
+    return layer.replace(":", "__") + ".jsonl"
+
+
+def _geo_polys(g):
+    """quietwalks._geo_polys, verbatim: GeoJSON (Multi)Polygon -> polygons of rings of (lat, lon)."""
+    if not g:
+        return []
+    cs = g.get("coordinates") or []
+    polys = [cs] if g.get("type") == "Polygon" else cs if g.get("type") == "MultiPolygon" else []
+    return [[[(round(la, 5), round(lo, 5)) for lo, la, *_ in ring] for ring in poly] for poly in polys]
+
+
+def _get(url, as_json=True):
+    req = urllib.request.Request(url, headers={"User-Agent": "quietwalks/1.0 (personal)",
+                                               "Accept": "application/geo+json, application/json"})
+    for attempt in range(4):
+        try:
+            with urllib.request.urlopen(req, timeout=300) as r:
+                b = r.read().decode("utf-8")
+            return json.loads(b) if as_json else b
+        except Exception as e:  # noqa: BLE001
+            log(f"  {e}; retry {attempt + 1}")
+            time.sleep(10 * (attempt + 1))
+    raise SystemExit(f"failed 4 times: {url}")
+
+
+def wfs_store(region, sdir, want):
+    os.makedirs(sdir, exist_ok=True)
+    for name, cfg in (region.get("layers") or {}).items():
+        if name not in want:
+            continue
+        for src in cfg.get("wfs") or []:
+            if source_for(src["layer"]) is not None:
+                continue
+            idf, keep = src.get("id", src["sortby"]), src.get("props", [])
+            base = {"SERVICE": "WFS", "VERSION": "2.0.0", "REQUEST": "GetFeature", "TYPENAMES": src["layer"]}
+            if src.get("cql"):
+                base["CQL_FILTER"] = src["cql"]
+            hits = _get(WFS_URL + "?" + urllib.parse.urlencode({**base, "RESULTTYPE": "hits"}), as_json=False)
+            m = re.search(r'numberMatched="(\d+)"', hits)
+            ts = re.search(r'timeStamp="([^"]+)"', hits)
+            if not m:
+                raise SystemExit(f"{src['layer']}: no numberMatched in {hits[:300]!r}")
+            matched = int(m.group(1))
+            log(f"{name}: {src['layer']} numberMatched {matched} ({ts and ts.group(1)})")
+            path = os.path.join(sdir, store_name(src["layer"]))
+            seen, got, start, pages, nv = set(), 0, 0, 0, 0
+            t0 = time.time()
+            with open(path + ".part", "w") as f:
+                while True:
+                    time.sleep(WFS_GAP)
+                    q = {**base, "OUTPUTFORMAT": "application/json", "SRSNAME": "EPSG:4326",
+                         "COUNT": str(WFS_PAGE), "STARTINDEX": str(start), "SORTBY": src["sortby"]}
+                    js = _get(WFS_URL + "?" + urllib.parse.urlencode(q))
+                    feats = js.get("features", [])
+                    pages += 1
+                    for ft in feats:
+                        pr = ft.get("properties") or {}
+                        fid = str(pr.get(idf))
+                        got += 1
+                        if fid in seen:
+                            continue
+                        seen.add(fid)
+                        polys = _geo_polys(ft.get("geometry"))
+                        pts = [p for poly in polys for ring in poly for p in ring]
+                        nv += len(pts)
+                        bb = [min(p[0] for p in pts), min(p[1] for p in pts),
+                              max(p[0] for p in pts), max(p[1] for p in pts)] if pts else None
+                        f.write(json.dumps([fid, {k: pr.get(k) for k in keep}, polys, bb],
+                                           separators=(",", ":"), ensure_ascii=False) + "\n")
+                    log(f"  page {pages}: start {start}, {len(feats)} features ({time.time() - t0:.0f}s)")
+                    start += len(feats)
+                    if len(feats) < WFS_PAGE:
+                        break
+            if got != matched:
+                raise SystemExit(f"{name}: received {got}, numberMatched {matched} - store not written")
+            os.replace(path + ".part", path)
+            meta = {"layer": src["layer"], "url": WFS_URL, "sortby": src["sortby"], "id": idf, "props": keep,
+                    "numberMatched": matched, "received": got, "unique_ids": len(seen), "vertices": nv,
+                    "pages": pages, "wfs_timeStamp": ts and ts.group(1),
+                    "pulled": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "bytes": os.path.getsize(path)}
+            with open(path[:-len(".jsonl")] + ".meta.json", "w") as f:
+                json.dump(meta, f, indent=1)
+            log(f"{name}: {len(seen)} unique of {got} received, {nv} vertices, {meta['bytes']} bytes -> {path}")
+
+
+class Store:
+    """A wfs-store .jsonl: an in-memory (bbox, offset) index; features read back line by line."""
+    def __init__(self, path):
+        self.path = path
+        self.idx = []
+        with open(path, "rb") as f:
+            off = 0
+            for line in f:
+                bb = json.loads(line)[3]
+                if bb:
+                    self.idx.append((bb, off))
+                off += len(line)
+
+    def features(self, box):
+        s, w, n, e = box
+        with open(self.path, "rb") as f:
+            for bb, off in self.idx:
+                if bb[0] > n or bb[2] < s or bb[1] > e or bb[3] < w:
+                    continue
+                f.seek(off)
+                fid, props, polys, _ = json.loads(f.readline())
+                polys = [[[tuple(p) for p in ring] for ring in poly] for poly in polys]
+                if poly_hits_box(polys, box):
+                    yield fid, props, polys
+
+
+def write_store(path, store, box):
+    n = 0
+    with open(path, "w") as f:
+        f.write("{")
+        for fid, props, polys in store.features(box):
+            rp = [[[list(p) for p in ring] for ring in poly] for poly in polys]
+            f.write(("," if n else "") + json.dumps(fid) + ":"
+                    + json.dumps({"props": props, "polys": rp}, separators=(",", ":"), ensure_ascii=False))
+            n += 1
+        f.write("}")
+    return n
+
+
 # ---------------------------------------------------------------- writers (the engine's cache shapes)
 def write_rpg(path, gpkgs, box, crops):
     groups = {int(g): "high" for g in crops["high_groups"]}
@@ -343,7 +482,7 @@ def log(msg):
     print(time.strftime("%H:%M:%S"), msg, flush=True)
 
 
-def plan(region, want):
+def plan(region, want, gdir=""):
     """[(cache_name, kind, src_cfg, bulk_src, tiles_flag)] for the region's layers we can serve."""
     jobs = []
     crops = region.get("crops") or {}
@@ -356,7 +495,13 @@ def plan(region, want):
             bulk = source_for(src["layer"])
             cname = f"wfs_{name}{k}" if k else f"wfs_{name}"
             if bulk is None:
-                log(f"{cname}: {src['layer']} has no bulk source here - left to WFS")
+                st = sorted(glob.glob(os.path.join(gdir, "**", store_name(src["layer"])), recursive=True))
+                if len(st) > 1:
+                    raise SystemExit(f"{store_name(src['layer'])}: {len(st)} stores under {gdir}: {st}")
+                if st:
+                    jobs.append((cname, "store", src, {"files": st[0]}, src.get("tiles", True)))
+                    continue
+                log(f"{cname}: {src['layer']} has no bulk source or store here - left to WFS")
                 continue
             jobs.append((cname, "wfs", src, bulk, src.get("tiles", True)))
     return jobs
@@ -364,12 +509,12 @@ def plan(region, want):
 
 def run(region, gdir, want, targets):
     """targets: [(cache_dir, boxes, all_in_box0)]."""
-    for cname, kind, src, bulk, tiled in plan(region, want):
-        gp = open_sources(gdir, bulk)
+    for cname, kind, src, bulk, tiled in plan(region, want, gdir):
+        gp = [Store(bulk["files"])] if kind == "store" else open_sources(gdir, bulk)
         if not gp:
             log(f"{cname}: no {bulk['files']} under {gdir} - skipped")
             continue
-        where, params = ("", []) if kind == "rpg" else cql_to_sql(src.get("cql", ""))
+        where, params = ("", []) if kind in ("rpg", "store") else cql_to_sql(src.get("cql", ""))
         if bulk.get("where"):
             where = f"({where}) and {bulk['where']}" if where else bulk["where"]
         t0 = time.time()
@@ -383,6 +528,10 @@ def run(region, gdir, want, targets):
                     n, h, m = write_rpg(fn, gp, box, src)
                     tot += n
                     log(f"  {os.path.basename(os.path.dirname(cache)) or cache} {cname}_{i}: {n} parcels, high {h} mid {m}")
+                elif kind == "store":
+                    n = write_store(fn, gp[0], box)
+                    tot += n
+                    log(f"  {os.path.basename(os.path.dirname(cache)) or cache} {cname}_{i}: {n} features (store)")
                 else:
                     n = write_wfs(fn, gp, box, src, where, params)
                     tot += n
@@ -398,12 +547,17 @@ def arg(name, default):
 
 
 def main():
-    if len(sys.argv) < 4 or "--gpkg" not in sys.argv:
+    if len(sys.argv) < 4 or ("--gpkg" not in sys.argv and sys.argv[1] != "wfs-store"):
         raise SystemExit(__doc__)
     mode = sys.argv[1]
     with open(sys.argv[2], encoding="utf-8") as f:
         region = json.load(f)
     out = sys.argv[3]
+    if mode == "wfs-store":
+        t0 = time.time()
+        wfs_store(region, out, set(arg("--layers", "forest").split(",")))
+        log(f"qw_layers wfs-store done in {time.time() - t0:.0f}s")
+        return
     gdir = arg("--gpkg", "")
     want = set(arg("--layers", "rpg,vine,grass,wood,dept,forest").split(","))
     t0 = time.time()
