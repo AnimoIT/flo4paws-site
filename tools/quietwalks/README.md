@@ -101,10 +101,10 @@ French pages, build step B6 of the France spec).
 - **Livestock check:** `python3 qw_livestock_map.py <dir holding out/> map.html` makes the
   map Flo uses to say whether the red livestock paths round Cluny really have stock.
 
-## National build tools (S389, S390), not in the live pipeline yet
+## National build tools (S389–S391), not in the live pipeline yet
 
-Measured on zooscape in `~quietwalks/s389/` and `~quietwalks/s390/`; design in
-`claude/S389_Quiet_Walks_National_Build_v0_2.md` (ClientFlex project docs).
+Measured on zooscape in `~quietwalks/s389/`, `s390/` and `s391/`; design in
+`claude/S389_Quiet_Walks_National_Build_v0_3.md` (ClientFlex project docs).
 
 - **`qw_pbf.py`** writes the engine's Overpass-shaped cache from Geofabrik `.osm.pbf`
   extracts (pyosmium 4.3.2): `header PBF`, `circle PBF[,PBF...] REGION_JSON CACHE_DIR`,
@@ -120,9 +120,25 @@ Measured on zooscape in `~quietwalks/s389/` and `~quietwalks/s390/`; design in
   `circle REGION_JSON CACHE_DIR --gpkg DIR` or `tiles REGION_JSON TILES_DIR --gpkg DIR`.
   Sources under `--gpkg`: RPG 4.0 `RPG_Parcelles.gpkg` per région (crops by `code_group`,
   vines 21, permanent grassland `pp = 1`), Masque forêt v1 (`masque-foret1.gpkg`),
-  Admin Express COG CARTO (`departement`; never the PE file). ONF forests stay on WFS.
+  Admin Express COG CARTO (`departement`; never the PE file), and a **national WFS
+  store** for a layer with no download product (ONF public forests, ruling Q-F2):
+  `wfs-store REGION_JSON STORE_DIR [--layers forest]` pulls it once, paged as the
+  engine's `fetch_wfs` (5000 a page, same `SORTBY`, EPSG:4326, 5 s between requests),
+  into `<layer>.jsonl` + `.meta.json`; kept only if received = `numberMatched`.
   Standard library only (GeoPackage/WKB reader, IGN's Lambert-93 formulas).
+- **`qw_grid.py`**: the France tile grid from COG CARTO départements
+  (`grid QW_LAYERS_DIR COG_GPKG OUT_DIR`: `grid.json`, `grid.txt` map, `grid.geojson`),
+  then `tiles GRID_JSON TILES_DIR --use core|margin` writes each tile's `tile.json` for a
+  layers-only job. Ruled: **core** (a tile whose own core box touches France), 244 z9 tiles.
+- **`qw_rpg.py FEEDS_DIR LAYERS_DIR SEVENZIP`**: the yearly RPG fetch (ruling Q-F4): for
+  each `R<nn>.feed.xml` (IGN download feed) not yet on disk, download the région's 7z,
+  check length and md5 against the feed, extract `RPG_Parcelles.gpkg` only, count it,
+  delete the 7z. 5 s between downloads.
 - **`qw_compare.py A B`** compares two finder exports by OSM way id.
 - **Parity (S390):** région files merged = `france-latest` byte for byte (Mâcon/Cluny,
   72/72 cache files); bulk layers = WFS layers, 0 of 28,970 paths differ; 3 Bourgogne
   tiles, 0 differ.
+- **Parity and scale (S391):** ONF store cut = the engine's own WFS cache on 20 Bourgogne
+  tiles (4,344/4,344 forests identical; 9 WFS-only, all envelope-only); the yearly job over
+  all 244 France tiles ran in 44 min (198 MB RSS, 7.9 GB of caches) and reproduced the 20
+  Bourgogne tiles' layer files byte for byte (740/740).
