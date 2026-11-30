@@ -6,12 +6,24 @@ The engine (quietwalks.py) reads cache/<query>_<n>.json files shaped like Overpa
 engine runs unchanged with --offline.
 
   qw_pbf.py header PBF
-  qw_pbf.py circle PBF REGION_JSON CACHE_DIR [--storage S]
+  qw_pbf.py circle PBF[,PBF...] REGION_JSON CACHE_DIR [--storage S]
         one cache for a region's 30 km circle, split into the engine's 9 fetch
         tiles in Overpass order (the parity test against an Overpass build)
-  qw_pbf.py tiles  PBF REGION_JSON OUT_DIR [--zoom 9] [--margin 3000] [--storage S]
+  qw_pbf.py tiles  PBF[,PBF...] REGION_JSON OUT_DIR [--zoom 9] [--margin 3000] [--storage S]
         one cache folder per slippy-map tile (z/x/y) that the extract touches,
         each with a tile.json for quietwalks.py's tile mode (QW_TILE)
+
+Several PBFs (comma-separated; S390, ruling Q3: France from Geofabrik's region files)
+must share one replication timestamp. They are read one after another into the same
+spool, each with its own node index (deleted after its read when the storage names a
+file), and an element seen in two files is kept once: Geofabrik's region extracts carry
+complete ways and multipolygons, so border duplicates are identical (S390 R7: 3,558 of
+3,558, and the merged circle byte-identical to france-latest). A duplicate that differs
+is counted and logged. Relations that are not multipolygons (type=boundary nature reserves,
+routes) are not completed by Geofabrik: each file carries the full member list but only the
+member geometries it holds (S390 R9: Parc national de forets, Bourgogne/Champagne). When the
+member lists are equal, the copies are merged member by member, which gives the whole
+relation; otherwise the copy with more member geometries is kept.
 
 Elements are matched with the same tag rules as the engine's Overpass queries and
 kept for a box when a node lies in it, or a way segment (or a relation member
@@ -374,6 +386,7 @@ class Spool:
     """Per box, per query: elements spooled to JSONL on disk, then sorted into the cache files."""
     def __init__(self, root, names):
         self.root, self.names, self.fh, self.n = root, names, {}, 0
+        self.dup_same = self.dup_diff = self.dup_merged = 0
         os.makedirs(root, exist_ok=True)
 
     def emit(self, i, q, key, el):
@@ -396,10 +409,68 @@ class Spool:
             with open(fn, encoding="utf-8") as f:
                 for line in f:
                     q, to, oid, el = json.loads(line)
-                    if q in out:
+                    if q not in out:
+                        continue
+                    old = out[q].get((to, oid))
+                    if old is None:
                         out[q][(to, oid)] = el
+                    elif old == el:
+                        self.dup_same += 1
+                    elif _mergeable(old, el):
+                        self.dup_merged += 1
+                        out[q][(to, oid)] = _merge_members(old, el)
+                    else:
+                        self.dup_diff += 1
+                        if _nmem(el) > _nmem(old):
+                            out[q][(to, oid)] = el
             os.remove(fn)
         return {q: [d[k] for k in sorted(d)] for q, d in out.items()}
+
+
+def _nmem(el):
+    return sum(1 for m in el.get("members", []) if m.get("geometry"))
+
+
+def _mergeable(a, b):
+    """Two copies of one relation from different region files: same tags, same member list."""
+    if a.get("type") != "relation" or b.get("type") != "relation" or a.get("tags") != b.get("tags"):
+        return False
+    ma, mb = a.get("members", []), b.get("members", [])
+    return len(ma) == len(mb) and all((x["type"], x["ref"], x["role"]) == (y["type"], y["ref"], y["role"]) for x, y in zip(ma, mb))
+
+
+def _merge_members(a, b):
+    """Member by member: take each member's geometry from whichever copy has it."""
+    members = [x if x.get("geometry") else (y if y.get("geometry") else x) for x, y in zip(a["members"], b["members"])]
+    return {**a, "members": members}
+
+
+def scan_all(pbfs, rules, boxes, emit, storage):
+    """scan() each PBF in turn into the same spool; one node index per file."""
+    if len(pbfs) == 1:
+        scan(pbfs[0], rules, boxes, emit, storage)
+        return
+    kind, _, path = storage.partition(",")
+    for n, pbf in enumerate(pbfs):
+        log(f"file {n + 1}/{len(pbfs)}: {pbf}")
+        st = f"{kind},{path}.{n}" if path else storage
+        scan(pbf, rules, boxes, emit, st)
+        if path and os.path.exists(f"{path}.{n}"):
+            log(f"  node index {os.path.getsize(f'{path}.{n}') / 1e6:.0f} MB, deleted")
+            os.remove(f"{path}.{n}")
+
+
+def headers(pbfs):
+    """One header for several PBFs: they must share a timestamp; bbox is their union."""
+    hs = [header(p) for p in pbfs]
+    ts = {h["timestamp"] for h in hs}
+    if len(ts) != 1:
+        raise SystemExit("PBFs from different snapshots: " + ", ".join(f"{p} {h['timestamp']}" for p, h in zip(pbfs, hs)))
+    if len(hs) == 1:
+        return hs[0]
+    bbs = [h["bbox"] for h in hs if h["bbox"]]
+    bb = [min(b[0] for b in bbs), min(b[1] for b in bbs), max(b[2] for b in bbs), max(b[3] for b in bbs)] if bbs else None
+    return {"timestamp": hs[0]["timestamp"], "seq": [h["seq"] for h in hs], "bbox": bb}
 
 
 def write_cache(cache_dir, n, elements_by_q, queries):
@@ -422,6 +493,7 @@ def main():
     if mode == "header":
         print(json.dumps(header(pbf)))
         return
+    pbfs = pbf.split(",")
     with open(sys.argv[3], encoding="utf-8") as f:
         region = json.load(f)
     out = sys.argv[4]
@@ -429,17 +501,20 @@ def main():
     rules = make_rules(region)
     queries = [q for q in QUERY_NAMES if q in rules or q in ROUTE_QUERIES]
     t0 = time.time()
-    hdr = header(pbf)
+    hdr = headers(pbfs)
     log(f"qw_pbf {mode}: {pbf} timestamp {hdr['timestamp']}, queries {queries}, storage {storage}")
     if mode == "circle":
         boxes = circle_boxes(region)
         spool = Spool(out, queries)
-        scan(pbf, rules, Boxes([(k, b) for k, b in boxes]), spool.emit, storage)
+        scan_all(pbfs, rules, Boxes([(k, b) for k, b in boxes]), spool.emit, storage)
         spool.close()
         for i, (k, _) in enumerate(boxes):
             write_cache(out, k, spool.collect(i, queries), queries)
+        src = os.path.abspath(pbf) if len(pbfs) == 1 else [os.path.abspath(p) for p in pbfs]
         with open(os.path.join(out, "pbf_source.json"), "w") as f:
-            json.dump({"pbf": os.path.abspath(pbf), **hdr}, f)
+            json.dump({"pbf": src, **hdr}, f)
+        if len(pbfs) > 1:
+            log(f"border duplicates: identical {spool.dup_same}, relations merged {spool.dup_merged}, different {spool.dup_diff}")
     elif mode == "tiles":
         z = int(arg("--zoom", "9"))
         margin = float(arg("--margin", "3000"))
@@ -453,7 +528,7 @@ def main():
         log(f"{len(keys)} z{z} tiles x {x0}-{x1}, y {y0}-{y1}, margin {margin:.0f} m")
         spool_root = os.path.join(out, "_spool")
         spool = Spool(spool_root, queries)
-        scan(pbf, rules, Boxes(boxes), spool.emit, storage)
+        scan_all(pbfs, rules, Boxes(boxes), spool.emit, storage)
         spool.close()
         written = 0
         for i, (x, y) in enumerate(keys):
@@ -472,6 +547,8 @@ def main():
             written += 1
         os.rmdir(spool_root) if not os.listdir(spool_root) else None
         log(f"wrote {written} tile caches (tiles with paths)")
+        if len(pbfs) > 1:
+            log(f"border duplicates: identical {spool.dup_same}, relations merged {spool.dup_merged}, different {spool.dup_diff}")
     else:
         raise SystemExit(__doc__)
     log(f"done in {time.time() - t0:.0f}s, {spool.n} element copies spooled")

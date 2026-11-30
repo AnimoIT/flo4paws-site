@@ -100,3 +100,29 @@ French pages, build step B6 of the France spec).
 - **Tests:** `python3 test_qw_rules.py`, `python3 test_b4_fields.py` (offline, synthetic).
 - **Livestock check:** `python3 qw_livestock_map.py <dir holding out/> map.html` makes the
   map Flo uses to say whether the red livestock paths round Cluny really have stock.
+
+## National build tools (S389, S390), not in the live pipeline yet
+
+Measured on zooscape in `~quietwalks/s389/` and `~quietwalks/s390/`; design in
+`claude/S389_Quiet_Walks_National_Build_v0_2.md` (ClientFlex project docs).
+
+- **`qw_pbf.py`** writes the engine's Overpass-shaped cache from Geofabrik `.osm.pbf`
+  extracts (pyosmium 4.3.2): `header PBF`, `circle PBF[,PBF...] REGION_JSON CACHE_DIR`,
+  `tiles PBF[,PBF...] REGION_JSON OUT_DIR [--zoom 9] [--margin 3000] [--bbox s,w,n,e]`,
+  with `--storage sparse_file_array,<file>` for the node index. Several PBFs (France:
+  Geofabrik's old-région files, ruling Q3) must share one timestamp; they are read one
+  after another, duplicates kept once, and `type=boundary` relations split between
+  files merged member by member. One PBF gives the same bytes as before.
+- **`quietwalks_tiles.py`**: the engine plus tile mode (`QW_TILE=<tile.json>`); without
+  it the output is byte-identical to `quietwalks.py`.
+- **`qw_layers.py`** writes the French layer caches (`rpg_<i>.json`, `wfs_<layer>_<i>.json`)
+  from IGN's yearly bulk GeoPackages instead of the WFS, so the engine runs `--offline`:
+  `circle REGION_JSON CACHE_DIR --gpkg DIR` or `tiles REGION_JSON TILES_DIR --gpkg DIR`.
+  Sources under `--gpkg`: RPG 4.0 `RPG_Parcelles.gpkg` per région (crops by `code_group`,
+  vines 21, permanent grassland `pp = 1`), Masque forêt v1 (`masque-foret1.gpkg`),
+  Admin Express COG CARTO (`departement`; never the PE file). ONF forests stay on WFS.
+  Standard library only (GeoPackage/WKB reader, IGN's Lambert-93 formulas).
+- **`qw_compare.py A B`** compares two finder exports by OSM way id.
+- **Parity (S390):** région files merged = `france-latest` byte for byte (Mâcon/Cluny,
+  72/72 cache files); bulk layers = WFS layers, 0 of 28,970 paths differ; 3 Bourgogne
+  tiles, 0 differ.
