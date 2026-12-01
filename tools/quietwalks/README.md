@@ -196,7 +196,8 @@ national tree. Standard library only; run as `quietwalks`, each step in a `Memor
 2. **`index DST`**: `DST/tiles.json`, the index the finder loads in tile mode:
    `{format, zoom, region, built, pbf_timestamp, start_radius_m, dedupe, tiles: {z_x_y:
    {core [S,W,N,E], paths, starts, chunks, bytes, v}}}`; `v` is a 16-hex hash of the tile's
-   files, used as `?v=` on every tile URL and to publish changed tiles only.
+   files: the published tile's folder name (`<z_x_y>/<v>/`, S396) and how a publish finds
+   the tiles that changed.
 3. **`gate DST GRID_JSON [PREV_TILES_JSON]`**: refuses (exit 3, `DST/gate.json`) unless the
    tiles are exactly the grid's core tiles, `tiles.json` matches the files, every listed chunk
    exists with its listed row count, no path id is in two tiles, start path references
@@ -211,3 +212,28 @@ parks, 103 big car parks, 64 `noparking`) across 157 tiles; 130,432 starts out; 
 74 MB of disk; `tiles.json` 37.6 KB for 244 tiles; gate PASS (3,489,711 paths, 0 duplicate
 ids, 94 of 17,888,811 start references missing, no start with none found). dedupe 8 s,
 index 2 s, gate 20 s (370 MB).
+
+### National page: finder, rules and place data (S396)
+
+- **Published layout:** `<data>/<z_x_y>/<v>/{index,starts,forests}.json` and `chunks/`, with
+  `<data>/tiles.json` written last. A version's folder is never rewritten, so a page left open
+  across a publish keeps reading one consistent copy of each tile (`finder.js` tile mode puts
+  `v` in the path; there is no `?v=` any more). Old versions are removed a week later.
+- **Hunting outside the hand-entered départements** (ruling Q6): `fr_rules.json` `generic`,
+  month-day windows (stalk 1 Apr-14 Aug, battue 15 Aug-31 Mar, open 13 Sep-28 Feb), marked
+  assumed, used by `qw_rules.state_on` and `qwf-rules.js` for every département not in
+  `coverage_depts` and for paths with no département. `--check` validates it. Without the
+  block those départements get the stale state, as before.
+- **`qwf-fr.js` national** when the page sets `QWF_PAGE.tiles`: the hunting banner follows the
+  département of the visitor's point (nearest commune); forests come per tile
+  (`QWF.tileLoaded`) and are merged; the national `communes.json` loads in the background
+  and the first search waits for it (a failed load is retried). Without `tiles` the page is
+  exactly as before (`finder_test/test_qwf_fr.js` compares old and new).
+- **`qw_site_data.py communes`** with `"communes_scope": "national"` in the region: every
+  metropolitan commune from geo.api.gouv.fr (overseas 97x left out, no radius cut; refuses
+  fewer than 30,000). 34,836 communes, 1.89 MB, 675 KB gzipped (S396 measurement).
+  **`basemap`** takes `basemap_bbox` [W, S, E, N] and `basemap_maxzoom` from the region when
+  set (national France); otherwise the coverage circle at zoom 15, as before.
+
+Tests: `python3 test_site_data_fr.py` (offline); `test_qw_rules.py` and `test_qwf_rules_js.py`
+cover the generic season; `finder_test/test_tiles.py` and `finder_test/test_qwf_fr.js`.

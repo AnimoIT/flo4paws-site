@@ -107,6 +107,16 @@
   }
  },
 
+ "generic": {
+  "note": "S396, ruling Q6: used for every département not in coverage_depts, and for paths with no département. Month-day windows, the same every year, ASSUMED (typical France: boar from summer, drives from mid-August, the general season mid-September to end February, crop-protection shooting in spring). Proposed by Claude, to be checked by Flo before the national page goes live. The page shows 'probablement' and asks the visitor to check the préfecture's order.",
+  "assumed": true,
+  "periods": [
+   {"level": "stalk", "from": "04-01", "to": "08-14", "what": "affût ou approche (sanglier, chevreuil), dates habituelles"},
+   {"level": "battue", "from": "08-15", "to": "03-31", "what": "battues au grand gibier possibles, dates habituelles"},
+   {"level": "open", "from": "09-13", "to": "02-28", "what": "chasse ouverte (ouverture générale), dates habituelles"}
+  ]
+ },
+
  "onf": {
   "note": "ONF state-forest (forêt domaniale) hunt days, keyed by ONF id (iidtn_frt). Collective big-game shooting days from the general opening (hors battues administratives). Re-read each September from each forest's onf.fr page. Dates are indicative and can change.",
   "no_calendar_2026-27": ["F22189K Trois-Monts", "F22210F Grison", "F22492B la Grosne", "F22559Q Pezanin"],

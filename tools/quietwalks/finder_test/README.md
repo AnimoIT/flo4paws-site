@@ -26,8 +26,22 @@ UK_RECORD_SHA256: 122ee68e2982b5d8515847feb467f414c95204927a296bb39c5d96a7fc5592
 (S394 reproduced `122ee68e…`). `test_tiles.py` builds three made-up z9 tiles, runs them
 through `qw_fr_national.py` dedupe/index/gate, serves the result to `harness.js` and checks
 what a visitor sees: a start whose paths lie in two tiles, a neighbour tile loaded from
-10 km away, `?v=` on every tile URL, no refetch on a repeat search, "not covered" off the
-grid, a failing tile reported and retried.
+10 km away, every tile URL inside the tile's version folder (`<tile>/<v>/`, S396; no `?v=`),
+no refetch on a repeat search, "not covered" off the grid, a failing tile reported and
+retried, and (S396) `QWF.pointSet` called once for a covered search and never off the grid.
 
     cd tools/quietwalks/finder_test
     python3 -I test_tiles.py                  # build/ finder and page, ../qw_fr_national.py
+
+## French region test (S396)
+
+`test_qwf_fr.js` loads `qwf-rules.js` and `qwf-fr.js` in jsdom without the map. (A) With an
+older `qwf-fr.js` given, circle mode (no `QWF_PAGE.tiles`) must give exactly the same banners,
+slider values, popup notes, start names, place search and not-covered text, in French and
+English, on seven dates. (B) Tile mode: the generic season outside the hand-entered
+départements, the banner following the visitor's département (Paris, Cluny, Ajaccio), forests
+merged per tile, communes that don't hold up the map and are retried, national namesakes.
+Expected Chasse values are worked out from `fr_rules.json`'s own weights.
+
+    git show a14a6ab:src/static/walks/finder/qwf-fr.js > /tmp/qwf-fr.old.js
+    node test_qwf_fr.js /tmp/qwf-fr.old.js

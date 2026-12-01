@@ -13,11 +13,14 @@
    units, text, sliders, place search and popups. With no window.QWF this is the UK
    finder, unchanged. See qwf-fr.js for the French region.
    Tiles (S394): with QWF.tiles set (the URL of a national tiles.json) the finder loads
-   z9 tiles instead of one data set: <data><z_x_y>/index.json, chunks/<k>.json and
-   starts.json, each fetched with ?v=<the tile's version>. A start's path list is OSM
+   z9 tiles instead of one data set: <data><z_x_y>/<v>/index.json, chunks/<k>.json and
+   starts.json, where <v> is the tile's version in tiles.json (S396: a published version's
+   folder is never rewritten, so a page open across a publish keeps reading one consistent
+   version of each tile it has started). A start's path list is OSM
    way ids (engine format 2), so rows are keyed by id across tiles. A point is covered
    when a tile lies within COVER_KM; tiles within the start search radius are loaded.
    QWF.tileLoaded(key, url, v), if given, runs once per tile (a region's per-tile files).
+   QWF.pointSet(pt, label), if given, runs when a covered search point is set (S396).
    QWF.centre and QWF.zoom set the opening map view. Without QWF.tiles nothing changes. */
 (function () {
   "use strict";
@@ -203,14 +206,13 @@
     }).sort();
   }
 
-  function tileUrl(t) { return DATA + t + "/"; }
-  function ver(t) { return "?v=" + encodeURIComponent(state.tiles.tiles[t].v); }
+  function tileUrl(t) { return DATA + t + "/" + encodeURIComponent(state.tiles.tiles[t].v) + "/"; }
 
   function loadTile(t) {   // the tile's index and starts (and a region's extras), once
     if (state.tload[t]) return state.tload[t];
     state.tload[t] = Promise.all([
-      getJSON(tileUrl(t) + "index.json" + ver(t)),
-      getJSON(tileUrl(t) + "starts.json" + ver(t)),
+      getJSON(tileUrl(t) + "index.json"),
+      getJSON(tileUrl(t) + "starts.json"),
       CFG.tileLoaded ? CFG.tileLoaded(t, tileUrl(t), state.tiles.tiles[t].v) : null
     ]).then(function (res) {
       state.tidx[t] = res[0];
@@ -234,7 +236,7 @@
       });
     });
     return Promise.all(todo.map(function (x) {
-      return getJSON(tileUrl(x[0]) + "chunks/" + x[1] + ".json" + ver(x[0])).then(function (rows) {
+      return getJSON(tileUrl(x[0]) + "chunks/" + x[1] + ".json").then(function (rows) {
         state.chunks[x[0] + "/" + x[1]] = rows;
         rows.forEach(function (r) { state.rows[r[0]] = r; });
       });
@@ -245,6 +247,7 @@
     if (!tilesNear(pt, COVER_KM).length) { track("qwf_not_covered", { method: method }); status(notCovered(), true); return; }
     track("qwf_search", { method: method });
     state.point = pt; state.label = label;
+    if (CFG.pointSet) CFG.pointSet(pt, label);
     status(T.loadingNear(label));
     var radius = NEAR_KM + (state.tiles.start_radius_m || 1500) / 1000 + 1;
     var ts = tilesNear(pt, radius);

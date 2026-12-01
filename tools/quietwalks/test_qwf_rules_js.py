@@ -3,8 +3,9 @@
 
     python3 test_qwf_rules_js.py            # needs node
 
-Every day 1 May 2026 - 31 Aug 2027, for 71, 69, 01 and a département with no rules (42),
-with and without ONF forests (calendar and none), at several woodland shares.
+Every day 1 May 2026 - 31 Aug 2027, for 71, 69, 01, départements with no rules (42, 75: the
+generic season, S396) and a path with no département (""), with and without ONF forests
+(calendar and none), at several woodland shares.
 """
 import datetime as dt
 import json
@@ -19,12 +20,12 @@ import qw_rules as q  # noqa: E402
 JS = os.path.join(HERE, "..", "..", "src", "static", "walks", "finder", "qwf-rules.js")
 RULES_PATH = os.path.join(HERE, "regions", "fr_rules.json")
 rules = json.load(open(RULES_PATH, encoding="utf-8"))
-KEYS = ("level", "stale", "season", "periods", "notes", "source", "onf_listed_day", "lead_rule", "harvest")
+KEYS = ("level", "stale", "generic", "season", "periods", "notes", "source", "onf_listed_day", "lead_rule", "harvest")
 
 cases, expect = [], []
 d, end = dt.date(2026, 5, 1), dt.date(2027, 8, 31)
 while d <= end:
-    for dept in ("71", "69", "01", "42"):
+    for dept in ("71", "69", "01", "42", "75", ""):
         for fid in (None, "F22134H", "F22303U", "F22488X", "F22559Q"):
             st = q.state_on(rules, dept, d, fid)
             vals = [q.chasse_value(rules, st, w, fid) for w in (0, 37, 50, 100)]

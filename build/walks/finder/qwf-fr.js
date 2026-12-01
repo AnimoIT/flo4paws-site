@@ -4,13 +4,39 @@
    Adds: commune search, km, a sixth "Chasse" slider worked out from today's rules
    (prefectoral orders + ONF calendars), seasonal banners and popup notes, the harvest
    bump to "dogs and people" in vineyards. Nothing the visitor types leaves the browser;
-   there is no analytics on soutenirmonchien.fr. */
+   there is no analytics on soutenirmonchien.fr.
+   National (S396): when QWF_PAGE.tiles is set (the URL of a national tiles.json) the finder runs
+   in tile mode over all of metropolitan France. Hand-entered hunting rules apply in
+   rules.coverage_depts; every other département gets the generic season (marked "probablement").
+   The hunting banner names the département of the visitor's point (nearest commune). forests.json
+   comes per tile (QWF.tileLoaded) and is merged; communes.json is national and loads without
+   holding up the map. Without QWF_PAGE.tiles everything is exactly as before (one circle). */
 (function () {
   "use strict";
   var P = window.QWF_PAGE || {};
   var LANG = P.lang === "en" ? "en" : "fr";
   var R = window.QWFRules;
-  var DEPT_NAMES = { "71": "Saône-et-Loire", "69": "Rhône", "01": "Ain" };
+  var TILES = P.tiles || null;   // S396: national tile mode
+  var DEPT_NAMES = {   // metropolitan France and Corsica (S396)
+    "01": "Ain", "02": "Aisne", "03": "Allier", "04": "Alpes-de-Haute-Provence", "05": "Hautes-Alpes",
+    "06": "Alpes-Maritimes", "07": "Ardèche", "08": "Ardennes", "09": "Ariège", "10": "Aube", "11": "Aude",
+    "12": "Aveyron", "13": "Bouches-du-Rhône", "14": "Calvados", "15": "Cantal", "16": "Charente",
+    "17": "Charente-Maritime", "18": "Cher", "19": "Corrèze", "2A": "Corse-du-Sud", "2B": "Haute-Corse",
+    "21": "Côte-d'Or", "22": "Côtes-d'Armor", "23": "Creuse", "24": "Dordogne", "25": "Doubs", "26": "Drôme",
+    "27": "Eure", "28": "Eure-et-Loir", "29": "Finistère", "30": "Gard", "31": "Haute-Garonne", "32": "Gers",
+    "33": "Gironde", "34": "Hérault", "35": "Ille-et-Vilaine", "36": "Indre", "37": "Indre-et-Loire",
+    "38": "Isère", "39": "Jura", "40": "Landes", "41": "Loir-et-Cher", "42": "Loire", "43": "Haute-Loire",
+    "44": "Loire-Atlantique", "45": "Loiret", "46": "Lot", "47": "Lot-et-Garonne", "48": "Lozère",
+    "49": "Maine-et-Loire", "50": "Manche", "51": "Marne", "52": "Haute-Marne", "53": "Mayenne",
+    "54": "Meurthe-et-Moselle", "55": "Meuse", "56": "Morbihan", "57": "Moselle", "58": "Nièvre", "59": "Nord",
+    "60": "Oise", "61": "Orne", "62": "Pas-de-Calais", "63": "Puy-de-Dôme", "64": "Pyrénées-Atlantiques",
+    "65": "Hautes-Pyrénées", "66": "Pyrénées-Orientales", "67": "Bas-Rhin", "68": "Haut-Rhin", "69": "Rhône",
+    "70": "Haute-Saône", "71": "Saône-et-Loire", "72": "Sarthe", "73": "Savoie", "74": "Haute-Savoie",
+    "75": "Paris", "76": "Seine-Maritime", "77": "Seine-et-Marne", "78": "Yvelines", "79": "Deux-Sèvres",
+    "80": "Somme", "81": "Tarn", "82": "Tarn-et-Garonne", "83": "Var", "84": "Vaucluse", "85": "Vendée",
+    "86": "Vienne", "87": "Haute-Vienne", "88": "Vosges", "89": "Yonne", "90": "Territoire de Belfort",
+    "91": "Essonne", "92": "Hauts-de-Seine", "93": "Seine-Saint-Denis", "94": "Val-de-Marne", "95": "Val-d'Oise"
+  };
   // Each préfecture's hunting page: the yearly orders are posted there, same address
   // every season. Linked from the hunting banner (S376).
   var HUNT_URLS = {
@@ -45,7 +71,10 @@
       pathWords: /^(footway|path|track|bridleway|cycleway|steps|chemin|sentier)$/i,
       path: "Chemin", you: "Vous",
       lookingUp: function (s) { return "Recherche de " + s + "…"; },
-      notCovered: function () { return "Désolé, l'outil ne couvre pas encore ce secteur. Il couvre environ 30 km autour de Mâcon et Cluny."; },
+      notCovered: function () {
+        return TILES ? "Désolé, l'outil ne couvre pas ce secteur. Il couvre la France métropolitaine et la Corse."
+                     : "Désolé, l'outil ne couvre pas encore ce secteur. Il couvre environ 30 km autour de Mâcon et Cluny.";
+      },
       noGeo: "Votre navigateur ne peut pas partager votre position. Saisissez une commune ou un code postal.",
       finding: "Recherche de votre position…", yourLocation: "votre position",
       geoRefused: "Position non partagée. Saisissez plutôt une commune ou un code postal.",
@@ -66,6 +95,13 @@
       empty: "Saisissez une commune ou un code postal.",
       parkingNear: "Parking près de ", parking: "Parking",
       seasonOpen: "Saison de chasse en cours.",
+      seasonLikely: "Saison de chasse probablement en cours.",
+      genericLines: function (n, st) {   // S396: départements without hand-entered rules
+        var lv = { battue: "battues probablement possibles aujourd'hui", open: "chasse probablement ouverte aujourd'hui",
+                   stalk: "affût ou approche possibles (dates habituelles)", closed: "en principe pas de chasse à cette date" }[st.level];
+        return n + " : " + lv;
+      },
+      genericAdvice: "Les dates exactes dépendent de l'arrêté de chaque préfecture : consultez celui de votre département.",
       seasonLines: function (n, st) {
         if (st.stale) return n + " : règles de chasse non mises à jour pour cette saison, prudence tous les jours";
         var lv = { battue: "battues possibles aujourd'hui", open: "chasse ouverte aujourd'hui", stalk: "chasse à l'affût ou à l'approche seulement",
@@ -93,7 +129,10 @@
       pathWords: /^(footway|path|track|bridleway|cycleway|steps|chemin|sentier)$/i,
       path: "Path", you: "You",
       lookingUp: function (s) { return "Looking up " + s + "…"; },
-      notCovered: function () { return "Sorry, the finder doesn't cover that area yet. It covers about 30 km around Mâcon and Cluny."; },
+      notCovered: function () {
+        return TILES ? "Sorry, the finder doesn't cover that area. It covers mainland France and Corsica."
+                     : "Sorry, the finder doesn't cover that area yet. It covers about 30 km around Mâcon and Cluny.";
+      },
       noGeo: "Your browser can't share a location. Please enter a town or postcode.",
       finding: "Finding your location…", yourLocation: "your location",
       geoRefused: "Location wasn't shared. Please enter a town or postcode instead.",
@@ -113,6 +152,13 @@
       empty: "Please enter a town or a postcode.",
       parkingNear: "Parking near ", parking: "Parking",
       seasonOpen: "Hunting season is open.",
+      seasonLikely: "The hunting season is probably open.",
+      genericLines: function (n, st) {   // S396: départements without hand-entered rules
+        var lv = { battue: "drive hunts probably possible today", open: "hunting probably open today",
+                   stalk: "stalking from hides possible (usual dates)", closed: "normally no hunting on this date" }[st.level];
+        return n + ": " + lv;
+      },
+      genericAdvice: "Exact dates depend on each préfecture's order: check the one for your département (in French).",
       seasonLines: function (n, st) {
         if (st.stale) return n + ": hunting rules not updated for this season, take care every day";
         var lv = { battue: "drive hunts possible today", open: "hunting open today", stalk: "stalking from hides only",
@@ -133,10 +179,11 @@
   }[LANG];
 
   var rules = null, forests = {}, communes = [], states = {}, harvest = false;
+  var communesP = null, pointDept = null;   // S396 tile mode
 
   function stateFor(dept, forestId) {
     var k = dept + "|" + (forestId || "");
-    if (!(k in states)) states[k] = R.stateOn(rules, dept || "71", TODAY, forestId || null);
+    if (!(k in states)) states[k] = R.stateOn(rules, TILES ? (dept || "") : (dept || "71"), TODAY, forestId || null);
     return states[k];
   }
 
@@ -175,6 +222,44 @@
       b.addEventListener("click", function () { box.innerHTML = ""; go(c, api); });
       box.appendChild(b);
     });
+  }
+
+  function useCommunes(doc) {
+    communes = doc.communes.map(function (c) { c.n = norm(c[0]); return c; });
+    return communes;
+  }
+
+  function loadCommunes() {   // S396 tile mode: national file, fetched once, retried after a failure
+    if (!communesP) {
+      communesP = fetch(P.communes, { credentials: "omit" }).then(function (r) {
+        if (!r.ok) throw new Error("communes");
+        return r.json();
+      }).then(useCommunes);
+      communesP.catch(function () { communesP = null; });
+    }
+    return communesP;
+  }
+
+  function findPlaceTiles(raw, api) {
+    if (communes.length) { findPlace(raw, api); return; }
+    api.status(TXT.lookingUp(String(raw || "").trim()));
+    loadCommunes().then(function () { findPlace(raw, api); }, function () { api.status(TXT.dataFailed, true); });
+  }
+
+  function pointSet(pt) {   // S396: the hunting banner follows the visitor's département
+    loadCommunes().then(function () {   // callbacks on one promise run in order: the last search wins
+      var c = nearestCommune(pt[0], pt[1], 15);
+      pointDept = c ? c[1].slice(0, 2) : "";   // INSEE code: "71270", "2A004"
+      banners();
+    }, function () {});
+  }
+
+  function tileLoaded(t, url) {   // S396: per-tile forests.json; ids repeat across tiles with equal values
+    return fetch(url + "forests.json", { credentials: "omit" }).then(function (r) {
+      return r.ok ? r.json() : {};
+    }).then(function (f) {
+      Object.keys(f).forEach(function (k) { forests[k] = f[k]; });
+    }, function () { /* no forest names for this tile; the paths still show */ });
   }
 
   function go(c, api) {
@@ -245,9 +330,25 @@
       esc(DEPT_NAMES[d] + " (" + d + ")") + "</a>";
   }
 
+  function bannersTiles(box) {   // S396: one line, for the visitor's département
+    var html = [], d = pointDept, st = stateFor(d || "", null);
+    var covered = !!d && rules.coverage_depts.indexOf(d) >= 0;
+    if (st.stale || st.level !== "closed") {
+      var line = !d ? "" : covered ? deptLink(d) + esc(TXT.seasonLines("", st))
+                                   : esc((DEPT_NAMES[d] || d) + " (" + d + ")" + TXT.genericLines("", st));
+      html.push('<div class="qwf-banner qwf-banner-hunt"><b>' + (st.generic ? TXT.seasonLikely : TXT.seasonOpen) + "</b>" +
+        (line ? "<ul><li>" + line + "</li></ul>" : "") +
+        "<p>" + esc(TXT.seasonAdvice) + "</p><p>" + esc(covered ? TXT.rulesHint : TXT.genericAdvice) + "</p></div>");
+    }
+    if (st.lead_rule) html.push('<div class="qwf-banner qwf-banner-lead">' + esc(TXT.leadBanner) + "</div>");
+    if (harvest) html.push('<div class="qwf-banner qwf-banner-harvest">' + esc(TXT.harvestBanner) + "</div>");
+    box.innerHTML = html.join("");
+  }
+
   function banners() {
     var box = document.getElementById("qwf-banners");
     if (!box) return;
+    if (TILES) { bannersTiles(box); return; }
     var html = [];
     var lines = ["71", "69", "01"].map(function (d) { return [d, stateFor(d, null)]; });
     var hunting = lines.some(function (x) { return x[1].stale || x[1].level !== "closed"; });
@@ -264,13 +365,21 @@
   }
 
   // ---------------------------------------------------------------- config
-  var ready = Promise.all([
+  var ready = TILES ? fetch(P.rules, { credentials: "omit" }).then(function (r) {
+    if (!r.ok) throw new Error("rules");
+    return r.json();
+  }).then(function (res) {
+    rules = res;
+    harvest = stateFor("", null).harvest;
+    banners();
+    loadCommunes().catch(function () { /* retried by the first search */ });
+  }) : Promise.all([
     fetch(P.rules, { credentials: "omit" }).then(function (r) { if (!r.ok) throw new Error("rules"); return r.json(); }),
     fetch(P.communes, { credentials: "omit" }).then(function (r) { if (!r.ok) throw new Error("communes"); return r.json(); }),
     fetch(P.data + "forests.json", { credentials: "omit" }).then(function (r) { return r.ok ? r.json() : {}; })
   ]).then(function (res) {
     rules = res[0];
-    communes = res[1].communes.map(function (c) { c.n = norm(c[0]); return c; });
+    useCommunes(res[1]);
     forests = res[2] || {};
     harvest = stateFor("71", null).harvest;
     banners();
@@ -284,9 +393,16 @@
                { key: "tr", def: 1 }, { key: "ch", def: 3 }],
     own: { pd: true },
     value: value,
-    findPlace: findPlace,
+    findPlace: TILES ? findPlaceTiles : findPlace,
     startName: startName,
     popupExtra: popupExtra,
     ready: ready
   };
+  if (TILES) {   // S396
+    window.QWF.tiles = TILES;
+    window.QWF.tileLoaded = tileLoaded;
+    window.QWF.pointSet = pointSet;
+    if (P.centre) window.QWF.centre = P.centre;
+    if (P.zoom) window.QWF.zoom = P.zoom;
+  }
 })();

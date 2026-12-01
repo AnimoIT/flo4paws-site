@@ -81,15 +81,14 @@ try:
         check("tool " + args[0], r.returncode == 0, r.stdout + r.stderr)
     T = json.load(open(os.path.join(dst, "tiles.json")))
 
-    # harness fixture: every file of the national tree under /qw/fr/v1/, chunk/index/starts with ?v=
+    # harness fixture (S396): every file of the national tree as published, /qw/fr/v1/<tile>/<v>/<file>
     files = {"/qw/fr/v1/tiles.json": T}
     for t, e in T["tiles"].items():
         for dp, dn, fn in os.walk(os.path.join(dst, t, "v1")):
             for f in fn:
                 rel = os.path.relpath(os.path.join(dp, f), os.path.join(dst, t, "v1")).replace(os.sep, "/")
-                q = "" if rel == "forests.json" else "?v=" + e["v"]
-                files[f"/qw/fr/v1/{t}/{rel}{q}"] = json.load(open(os.path.join(dp, f)))
-    del files["/qw/fr/v1/9_258_181/starts.json?v=" + T["tiles"]["9_258_181"]["v"]]   # a failing tile
+                files[f"/qw/fr/v1/{t}/{e['v']}/{rel}"] = json.load(open(os.path.join(dp, f)))
+    del files["/qw/fr/v1/9_258_181/" + T["tiles"]["9_258_181"]["v"] + "/starts.json"]   # a failing tile
     files["/walks/finder-data/postcodes/AB1.json"] = {"AB11AA": [47.25, 2.09], "AB12BB": [47.25, 1.52],
                                                       "AB13CC": [45.0, 1.0], "AB14DD": [46.75, 1.75],
                                                       "AB15EE": [47.26, 1.98]}
@@ -101,7 +100,8 @@ try:
     cfg = os.path.join(tmp, "cfg.js")
     open(cfg, "w").write("""window.QWF = { tiles: "/qw/fr/v1/tiles.json", data: "/qw/fr/v1/",
   text: { notCovered: function (d) { return "Not covered: " + Object.keys(d.tiles).length + " tiles"; } },
-  tileLoaded: function (t, url, v) { return fetch(url + "forests.json").then(function (r) { return r.ok ? r.json() : {}; }); } };""")
+  tileLoaded: function (t, url, v) { return fetch(url + "forests.json").then(function (r) { return r.ok ? r.json() : {}; }); },
+  pointSet: function (pt, label) { fetch("/pointset/" + encodeURIComponent(label)).catch(function () {}); } };""")
     def harness(scenario):
         json.dump({"files": files, "scenario": scenario, "geo": [47.25, 2.09]}, open(fx, "w"))
         r = subprocess.run(["node", os.path.join(HERE, "harness.js"), PAGE, FINDER, fx, cfg],
@@ -115,7 +115,8 @@ try:
     snaps = harness(scen)
     if not snaps:
         print("1+ FAILED: harness produced no record"); sys.exit(1)
-    fetched = lambda s: [l[1] for l in s["log"] if l[0] == "fetch"]
+    allf = lambda s: [l[1] for l in s["log"] if l[0] == "fetch"]
+    fetched = lambda s: [u for u in allf(s) if not u.startswith("/pointset/")]
     v = {t: e["v"] for t, e in T["tiles"].items()}
 
     s0 = snaps[0]
@@ -124,15 +125,16 @@ try:
 
     s1 = snaps[1]   # near the A|B edge
     want = {"/walks/finder-data/postcodes/AB1.json",
-            "/qw/fr/v1/9_258_180/index.json?v=" + v["9_258_180"], "/qw/fr/v1/9_258_180/starts.json?v=" + v["9_258_180"],
-            "/qw/fr/v1/9_258_180/forests.json",
-            "/qw/fr/v1/9_259_180/index.json?v=" + v["9_259_180"], "/qw/fr/v1/9_259_180/starts.json?v=" + v["9_259_180"],
-            "/qw/fr/v1/9_259_180/forests.json",
-            "/qw/fr/v1/9_258_180/chunks/0_0.json?v=" + v["9_258_180"], "/qw/fr/v1/9_259_180/chunks/0_0.json?v=" + v["9_259_180"]}
+            "/qw/fr/v1/9_258_180/" + v["9_258_180"] + "/index.json", "/qw/fr/v1/9_258_180/" + v["9_258_180"] + "/starts.json",
+            "/qw/fr/v1/9_258_180/" + v["9_258_180"] + "/forests.json",
+            "/qw/fr/v1/9_259_180/" + v["9_259_180"] + "/index.json", "/qw/fr/v1/9_259_180/" + v["9_259_180"] + "/starts.json",
+            "/qw/fr/v1/9_259_180/" + v["9_259_180"] + "/forests.json",
+            "/qw/fr/v1/9_258_180/" + v["9_258_180"] + "/chunks/0_0.json", "/qw/fr/v1/9_259_180/" + v["9_259_180"] + "/chunks/0_0.json"}
     check("edge search loads both tiles, near chunks only, versioned", set(fetched(s1)) == want, sorted(set(fetched(s1)) ^ want))
     check("edge start listed with paths from both tiles (2.5 miles)", "Edge start" in (s1["list"] or "") and "2.5 miles of quieter path" in s1["list"]
           and "West start" not in s1["list"] and "Far east start" not in s1["list"], s1["list"])
     check("status showing", s1["status"][0].startswith("Showing quieter paths"), s1["status"])
+    check("pointSet called once for a covered search (S396)", allf(s1).count("/pointset/AB1%201AA") == 1, allf(s1))
     sd = [l for l in s1["log"] if l[0] == "setData"]
     check("paths drawn from both tiles (6)", sd and sd[-1][2] == 6, sd)
 
@@ -141,7 +143,7 @@ try:
     check("path popup works with way-id rows", pops and "Score 100" in pops[0][2], pops)
 
     s3 = snaps[3]   # far west of tile A
-    want3 = {"/qw/fr/v1/9_258_180/chunks/1_0.json?v=" + v["9_258_180"]}
+    want3 = {"/qw/fr/v1/9_258_180/" + v["9_258_180"] + "/chunks/1_0.json"}
     got3 = set(fetched(s3)) - {"/walks/finder-data/postcodes/AB1.json"}
     check("west search: only the new chunk, no tile refetch", got3 == want3, sorted(got3))
     check("west start listed, big flag shown", "West start" in (s3["list"] or "") and "Large or busy car park" in s3["list"]
@@ -150,10 +152,11 @@ try:
     s4 = snaps[4]   # outside every tile
     check("not covered off the grid", s4["status"] == ["Not covered: 3 tiles", "qwf-status err"], s4["status"])
     check("not-covered event", any(l[0] == "gtag" and l[2] == "qwf_not_covered" for l in s4["log"]), s4["log"])
+    check("pointSet not called off the grid (S396)", not [u for u in allf(s4) if u.startswith("/pointset/")], allf(s4))
 
     s5, s6 = snaps[5], snaps[6]   # tile with a missing starts.json, twice
     check("failed tile -> data failed", s5["status"][0].startswith("Sorry, the walk data didn't load"), s5["status"])
-    st5 = "/qw/fr/v1/9_258_181/starts.json?v=" + v["9_258_181"]
+    st5 = "/qw/fr/v1/9_258_181/" + v["9_258_181"] + "/starts.json"
     check("failed tile retried on the next search", st5 in fetched(s5) and st5 in fetched(s6), [fetched(s5), fetched(s6)])
     check("no chunks fetched for a failed tile", not any("9_258_181/chunks" in u for u in fetched(s5) + fetched(s6)))
 
@@ -161,12 +164,15 @@ try:
     got7 = set(fetched(s7)) - {"/walks/finder-data/postcodes/AB1.json"}
     check("repeat search: no refetch", not got7, sorted(got7))
     check("repeat search: same result", "Edge start" in (s7["list"] or "") and "2.5 miles" in s7["list"], s7["list"])
+    every = [u for sn in snaps for u in fetched(sn)]
+    check("no ?v= query and no unversioned tile URL (S396)",
+          not [u for u in every if "?v=" in u or (u.startswith("/qw/fr/v1/9_") and u.split("/")[5] not in v.values())], every)
 
     # a fresh visitor 10 km inside tile A: the east tile is beyond COVER_KM but within the search radius
     q = harness([["search", "AB1 5EE"]])
     if q:
         f1 = fetched(q[1])
-        check("10 km from the edge: neighbour tile loaded", "/qw/fr/v1/9_259_180/starts.json?v=" + v["9_259_180"] in f1, f1)
+        check("10 km from the edge: neighbour tile loaded", "/qw/fr/v1/9_259_180/" + v["9_259_180"] + "/starts.json" in f1, f1)
         check("10 km from the edge: neighbour's start listed", "B side start" in (q[1]["list"] or "") and
               "Nature reserve nearby" in q[1]["list"], q[1]["list"])
 finally:
