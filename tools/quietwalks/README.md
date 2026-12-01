@@ -101,10 +101,10 @@ French pages, build step B6 of the France spec).
 - **Livestock check:** `python3 qw_livestock_map.py <dir holding out/> map.html` makes the
   map Flo uses to say whether the red livestock paths round Cluny really have stock.
 
-## National build tools (S389–S392), not in the live pipeline yet
+## National build tools (S389–S394), not in the live pipeline yet
 
-Measured on zooscape in `~quietwalks/s389/` to `s392/`; design in
-`claude/S389_Quiet_Walks_National_Build_v0_3.md` (ClientFlex project docs).
+Measured on zooscape in `~quietwalks/s389/` to `s394/`; design in
+`claude/S389_Quiet_Walks_National_Build_v0_3.md` and its v0.4/v0.5 amendments (ClientFlex project docs).
 
 - **`qw_pbf.py`** writes the engine's Overpass-shaped cache from Geofabrik `.osm.pbf`
   extracts (pyosmium 4.3.2): `header PBF`, `circle PBF[,PBF...] REGION_JSON CACHE_DIR`,
@@ -180,3 +180,34 @@ starts before the national dedupe, every gate passed. Against S390's 20 Bourgogn
 rest is S391's 9 envelope-only WFS forests and one start gaining its `reserve` flag (S390-F3).
 `--roads` on the same 20 tiles: +5% time, +24% cache (about +2 GB nationally), the other
 1,440 files unchanged.
+
+### National pass (S394)
+
+**`qw_fr_national.py`** turns one monthly engine run (`BASE/tiles_m`) into a publishable
+national tree. Standard library only; run as `quietwalks`, each step in a `MemoryMax=2G` scope.
+
+1. **`dedupe SRC DST`**: the engine's own start rule applied across tile edges only (300 m;
+   1,000 m for `noparking` starts, i.e. trailheads and village centres; order: class, more
+   paths first, tile, position). Within-tile results stay as the engine made them. `DST` is
+   new and built from **hard links** to `SRC` (no extra disk; `SRC` is never written): only
+   the `starts.json` of tiles that lose a start is rewritten, in the engine's own JSON format,
+   via a temporary file and `os.replace`. `DST/dedupe.json` lists every dropped start and the
+   start that beat it.
+2. **`index DST`**: `DST/tiles.json`, the index the finder loads in tile mode:
+   `{format, zoom, region, built, pbf_timestamp, start_radius_m, dedupe, tiles: {z_x_y:
+   {core [S,W,N,E], paths, starts, chunks, bytes, v}}}`; `v` is a 16-hex hash of the tile's
+   files, used as `?v=` on every tile URL and to publish changed tiles only.
+3. **`gate DST GRID_JSON [PREV_TILES_JSON]`**: refuses (exit 3, `DST/gate.json`) unless the
+   tiles are exactly the grid's core tiles, `tiles.json` matches the files, every listed chunk
+   exists with its listed row count, no path id is in two tiles, start path references
+   missing are at most 0.01 % with no start missing all of them, and start totals agree.
+   With `PREV_TILES_JSON` (the previous publish) a tile whose paths, starts or chunks drop
+   more than 15 % refuses; without it the change check is recorded as "no baseline".
+
+Tests (offline, synthetic): `python3 -I test_national.py`, `python3 -I test_national_gate.py`.
+
+**Measured (S394, 1 Dec 2026, on S392's `tiles_m`):** 387 of 130,819 starts dropped (220 car
+parks, 103 big car parks, 64 `noparking`) across 157 tiles; 130,432 starts out; `fr_v1` cost
+74 MB of disk; `tiles.json` 37.6 KB for 244 tiles; gate PASS (3,489,711 paths, 0 duplicate
+ids, 94 of 17,888,811 start references missing, no start with none found). dedupe 8 s,
+index 2 s, gate 20 s (370 MB).
