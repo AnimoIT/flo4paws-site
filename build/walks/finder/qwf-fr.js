@@ -12,7 +12,8 @@
    comes per tile (QWF.tileLoaded) and is merged; communes.json is national and loads without
    holding up the map. Without QWF_PAGE.tiles everything is exactly as before (one circle).
    S397: in tile mode the grape-harvest banner shows only for 71/69/01 (its dates are the Beaujolais
-   ban des vendanges); vineyard popup notes and the harvest bump to "dogs and people" are unchanged. */
+   ban des vendanges); vineyard popup notes and the harvest bump to "dogs and people" are unchanged.
+   S398: texts for finder.js's "Search this area" button (areaButton, areaLabel, searchCentre). */
 (function () {
   "use strict";
   var P = window.QWF_PAGE || {};
@@ -91,6 +92,7 @@
       noMap: "La carte ne peut pas s'afficher dans ce navigateur.",
       unavailable: "Désolé, l'outil n'est pas disponible pour le moment. Réessayez plus tard.",
       updated: function (b) { return " Données mises à jour le " + dmy(b) + "."; },
+      areaButton: "Rechercher dans cette zone", areaLabel: "cette zone", searchCentre: "Centre de la recherche",   // S398
       // France only
       notFound: "Je ne trouve pas cette commune. Vérifiez l'orthographe ou essayez le code postal.",
       choose: "Plusieurs communes correspondent : choisissez la vôtre.",
@@ -149,6 +151,7 @@
       noMap: "The map couldn't load in this browser.",
       unavailable: "Sorry, the walk finder isn't available right now. Please try again later.",
       updated: function (b) { return " Data updated " + dmy(b) + "."; },
+      areaButton: "Search this area", areaLabel: "this area", searchCentre: "Search centre",   // S398
       notFound: "I can't find that town. Check the spelling or try the postcode.",
       choose: "Several towns match: pick yours.",
       empty: "Please enter a town or a postcode.",

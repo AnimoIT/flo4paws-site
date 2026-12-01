@@ -45,3 +45,17 @@ Expected Chasse values are worked out from `fr_rules.json`'s own weights.
 
     git show a14a6ab:src/static/walks/finder/qwf-fr.js > /tmp/qwf-fr.old.js
     node test_qwf_fr.js /tmp/qwf-fr.old.js
+
+## Search this area (S398)
+
+`finder.js` shows a "Search this area" button over the map in tile mode only (the UK circle page
+gets it with its national tiles; its record above is unchanged, `122ee68e…`, and `test_tiles.py`
+now checks that itself). The harness's stub map keeps a camera: `["pan", lat, lon, zoom]` is the
+visitor's own move (`moveend` with an `originalEvent`, as MapLibre fires for drags, wheel, pinch
+and the zoom buttons); `fitBounds` and `flyTo` move it with no `originalEvent`, as the finder's own
+moves do. `["area"]` taps the button if it shows. Records gain an `area` field only on pages with
+the button. `test_tiles.py` covers: hidden below zoom 9, shown after the visitor's move with no
+search yet, a tap searching the map centre (method `area`, label "this area", the dot titled
+"Search centre"), hidden after the finder's own `fitBounds`/`flyTo`, a pan under 3 km keeping it
+hidden, a second area search fetching only its new chunk, the sea not covered, a typed search
+putting the dot back to "You". 10 mutants of the new code, all caught.

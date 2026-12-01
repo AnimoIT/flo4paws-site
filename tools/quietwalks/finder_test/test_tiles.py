@@ -175,6 +175,48 @@ try:
         check("10 km from the edge: neighbour tile loaded", "/qw/fr/v1/9_259_180/" + v["9_259_180"] + "/starts.json" in f1, f1)
         check("10 km from the edge: neighbour's start listed", "B side start" in (q[1]["list"] or "") and
               "Nature reserve nearby" in q[1]["list"], q[1]["list"])
+
+    # S398: "Search this area"
+    a = harness([["pan", 47.25, 2.30, 7], ["pan", 47.25, 2.30, 10], ["area"], ["pan", 47.26, 2.32, 12],
+                 ["pan", 47.25, 2.75, 12], ["area"], ["pan", 47.25, 2.75, 8], ["search", "AB1 1AA"],
+                 ["pan", 45.0, 1.0, 10], ["area"], ["show", 0], ["area"]])
+    if a:
+        shown = lambda sn: sn.get("area", ["missing"])[0]
+        gt = lambda sn, ev: [l[3] for l in sn["log"] if l[0] == "gtag" and l[2] == ev]
+        home = lambda sn: [m[3] for m in sn["markers"] if m[1] == "qwf-home"]
+        check("area: button made, hidden at the opening view", a[0].get("area", [None])[:3] == ["hidden", "Search this area", "qwf-mapwrap"], a[0].get("area"))
+        check("area: hidden when zoomed out (7)", shown(a[1]) == "hidden", a[1].get("area"))
+        check("area: shown after the visitor's own move, no search yet", shown(a[2]) == "shown", a[2].get("area"))
+        s3 = a[3]; c3 = s3["area"][4]
+        check("area: tap searches the map centre", s3["status"][0] == "Showing quieter paths and start points near this area."
+              and "Edge start" in s3["list"] and "B side start" in s3["list"] and "Far east start" not in s3["list"], [s3["status"], s3["list"]])
+        check("area: method area, pointSet with the area label", gt(s3, "qwf_search") == [{"method": "area"}]
+              and "/pointset/this%20area" in allf(s3), [gt(s3, "qwf_search"), allf(s3)])
+        check("area: centre dot titled Search centre", home(s3) == ["Search centre"], home(s3))
+        check("area: finder's own fitBounds moved the map >3 km, button stays hidden",
+              shown(s3) == "hidden" and abs(c3["lng"] - 2.30) * 75.6 > 3 and any(l[0] == "fitBounds" for l in s3["log"]), s3["area"])
+        check("area: small pan (<3 km) keeps it hidden", shown(a[4]) == "hidden", a[4].get("area"))
+        check("area: pan >3 km shows it", shown(a[5]) == "shown", a[5].get("area"))
+        f6 = fetched(a[6])
+        check("area: second area search fetches only its new chunk", f6 == ["/qw/fr/v1/9_259_180/" + v["9_259_180"] + "/chunks/5_0.json"], f6)
+        check("area: second area search lists the far east start", "Far east start" in (a[6]["list"] or ""), a[6]["list"])
+        check("area: hidden after zooming out below 9", shown(a[7]) == "hidden", a[7].get("area"))
+        check("area: typed search puts the dot back to You", home(a[8]) == ["You"] and shown(a[8]) == "hidden", [home(a[8]), a[8].get("area")])
+        check("area: shown over the sea", shown(a[9]) == "shown", a[9].get("area"))
+        check("area: sea -> not covered, method area", a[10]["status"] == ["Not covered: 3 tiles", "qwf-status err"]
+              and gt(a[10], "qwf_not_covered") == [{"method": "area"}] and shown(a[10]) == "hidden", [a[10]["status"], a[10]["log"]])
+        check("area: Show on map (flyTo) leaves it hidden", any(l[0] == "flyTo" for l in a[11]["log"]) and shown(a[11]) == "hidden", a[11].get("area"))
+        check("area: a hidden button can't be tapped", any(l[0] == "noAreaButton" for l in a[12]["log"])
+              and not gt(a[12], "qwf_search"), a[12]["log"])
+
+    # S398: the UK circle page has no button and its record is unchanged
+    ukfx = os.path.join(tmp, "uk_fx.json")
+    subprocess.run([sys.executable, "-I", os.path.join(HERE, "make_uk_fixture.py"), ukfx], capture_output=True, check=True)
+    r = subprocess.run(["node", os.path.join(HERE, "harness.js"), PAGE, FINDER, ukfx], capture_output=True, cwd=HERE)
+    want_sha = [l.split()[1] for l in open(os.path.join(HERE, "README.md")) if l.startswith("UK_RECORD_SHA256:")][0]
+    import hashlib
+    check("UK circle record unchanged (no button)", r.returncode == 0 and hashlib.sha256(r.stdout).hexdigest() == want_sha
+          and b'"area"' not in r.stdout, hashlib.sha256(r.stdout).hexdigest())
 finally:
     shutil.rmtree(tmp)
 print("ALL PASS" if not fails else f"{len(fails)} FAILED: {fails}")
