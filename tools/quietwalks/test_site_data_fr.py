@@ -82,7 +82,9 @@ try:
     check("circle: radius cut still applied (Cluny in, Lyon out)", [r[1] for r in doc["communes"]] == ["71137"],
           [r[1] for r in doc["communes"]])
 
-    # basemap box
+    # basemap box (the real fr.json sets national values since S396; test the default without them)
+    real_box = (sd.qw.REGION.pop("basemap_bbox", None), sd.qw.REGION.pop("basemap_maxzoom", None))
+    check("fr.json (S396): national box at zoom 14", real_box == ([-5.3, 41.2, 9.7, 51.2], 14), real_box)
     check("basemap: circle box and zoom 15 when unset", sd.basemap_box() == ("4.2232,46.0091,5.2648,46.7329", 15), sd.basemap_box())
     sd.qw.REGION["basemap_bbox"] = [-5.3, 41.2, 9.7, 51.2]
     sd.qw.REGION["basemap_maxzoom"] = 13

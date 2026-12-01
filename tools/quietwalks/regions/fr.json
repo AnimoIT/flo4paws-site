@@ -40,6 +40,8 @@
  "attribution": "Données cartographiques © les contributeurs d'OpenStreetMap (ODbL). Cultures, vignes, prairies : IGN – RPG ; forêts : IGN – Masque forêt, ONF – Forêts publiques ; limites : IGN – Admin Express. Licence Ouverte 2.0.",
  "quarterly_site_data": false,
  "local_data": "data/fr",
+ "basemap_bbox": [-5.3, 41.2, 9.7, 51.2],
+ "basemap_maxzoom": 14,
  "publish": {
   "ssh": "qwpush@204.168.132.118",
   "push_key": "~/.ssh/qw_push_fr",

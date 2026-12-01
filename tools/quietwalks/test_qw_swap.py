@@ -220,6 +220,32 @@ try:
     rc, out = swap()
     check("same candidate again: nothing to swap", rc == 0 and "already live" in out and tree(LIVE) == live1, out)
 
+    # S396-F2: a basemap published on its own (tiles.json unchanged) is swapped; then nothing to do
+    bm = os.path.join(base, "basemap1.pmtiles")
+    with open(bm, "wb") as f:
+        f.write(b"PMTiles" + b"z" * 2000)
+    P1b = os.path.join(base, "pub1b")
+    stage_rc(os.path.join(base, "fr_v1"), P1b, cfile, bm)
+    sync(P1b, INC)
+    tj1 = open(os.path.join(LIVE, "tiles.json"), "rb").read()
+    rc, out = swap()
+    check("F2: basemap alone is swapped, tiles.json untouched, no tiles.prev.json",
+          rc == 0 and "SWAPPED basemap.pmtiles (tiles.json unchanged)" in out and
+          open(os.path.join(LIVE, "tiles.json"), "rb").read() == tj1 and
+          not os.path.exists(os.path.join(LIVE, "tiles.prev.json")) and
+          os.path.samefile(os.path.join(LIVE, "basemap.pmtiles"), os.path.join(INC, "basemap.pmtiles")), out)
+    rc, out = swap()
+    check("F2: same basemap again: nothing to swap", rc == 0 and "already live" in out, out)
+    with open(os.path.join(base, "basemap_bad.pmtiles"), "wb") as f:
+        f.write(b"PMTiles" + b"z" * 100)       # a 95% smaller basemap
+    P1c = os.path.join(base, "pub1c")
+    stage_rc(os.path.join(base, "fr_v1"), P1c, cfile, os.path.join(base, "basemap_bad.pmtiles"))
+    before = tree(LIVE)
+    sync(P1c, INC)
+    rc, out = swap()
+    check("F2: a shrunken basemap alone is refused, live untouched", rc == 2 and "basemap bytes fell" in out and tree(LIVE) == before, out)
+    sync(P1b, INC)                              # back to the good candidate
+
     # second publish: tile A changed
     t2 = dict(t1, **{A: (104, 10, ["0_0", "1_0"], "a2")})
     T2 = fr_v1(os.path.join(base, "fr_v1"), t2)

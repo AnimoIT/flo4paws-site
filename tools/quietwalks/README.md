@@ -257,8 +257,14 @@ gate's `PREV_TILES_JSON`.
 tile version rehashes to its name and has its index, starts and chunks; no live tile disappears;
 no tile's paths, starts or chunks drop more than 15%; communes and basemap as the UK's), then
 hard-links only the NEW `<z_x_y>/<v>/` folders into `/var/www/quietwalks-fr-data/tuiles/`,
-swaps `communes.json` / `basemap.pmtiles`, and writes `tiles.json` last (previous kept as
-`tiles.prev.json`). Versions used by neither `tiles.json` and older than 7 days are pruned.
+swaps `communes.json` / `basemap.pmtiles` (hard links; one that is already the same file as the
+live copy is left alone, and a publish of only those swaps just them: S396-F2), and writes
+`tiles.json` last (previous kept as `tiles.prev.json`). Versions used by neither `tiles.json`
+and older than 7 days are pruned (only when `tiles.json` changes).
+
+National basemap (ruled S396): `regions/fr.json` `basemap_bbox` [-5.3, 41.2, 9.7, 51.2] (mainland
+and Corsica), `basemap_maxzoom` 14: 4.7 GB from the 30 Nov 2026 Protomaps build (zoom 12 1.2 GB,
+13 2.4 GB, 15 9.9 GB). Build: `python3 qw_site_data.py --region fr basemap OUT`.
 Exit 0 swapped or nothing to do, 1 failed, 2 refused (live untouched).
 
 Box setup (once): `install -d -o qwpush -g qwpush -m 750 /var/lib/qwpush/incoming/fr`;
