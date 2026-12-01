@@ -23,7 +23,9 @@ chunk; no tile present in the live tiles.json disappears; no tile's paths, start
 more than 15%; communes and basemap as above. Then each NEW <z_x_y>/<v>/ is hard-linked into
 the web root (an existing version is never rewritten), communes/basemap swapped like the UK's,
 and tiles.json written LAST (previous kept as tiles.prev.json). Versions used by neither
-tiles.json and older than PRUNE_DAYS are then removed.
+tiles.json and older than PRUNE_DAYS are then removed. communes.json and basemap.pmtiles are
+hard links too (S396-F2): one that is already the same file as the live one is left alone, and
+a publish of only those (tiles.json unchanged) swaps just them.
 
 Whatever the client asks to run is ignored: the region comes from this script's own
 argument in authorized_keys. Exit codes: 0 swapped (or nothing to do), 1 failed,
@@ -190,6 +192,24 @@ def prune(region, live, keep, now):
         log(region, f"pruned {gone} old tile versions")
 
 
+def same_file(a, b):
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return False
+
+
+def replace_link(src, dst):   # S396-F2: extras are hard links too, so "already live" is "same file"
+    tmp = dst + ".tmp"
+    if os.path.lexists(tmp):
+        os.remove(tmp)
+    os.link(src, tmp)
+    os.replace(tmp, dst)
+
+
+EXTRAS = ("communes.json", "basemap.pmtiles")
+
+
 def swap_tiles(region, now=None):
     inc, live = os.path.join(INCOMING, region), LIVE[region]
     tj = os.path.join(inc, "tiles.json")
@@ -199,32 +219,37 @@ def swap_tiles(region, now=None):
     with open(tj, "rb") as f:
         raw = f.read()
     live_tj = os.path.join(live, "tiles.json")
+    tiles_new = True
     if os.path.isfile(live_tj):
         with open(live_tj, "rb") as f:
-            if f.read() == raw:
-                log(region, "nothing to swap (tiles.json already live)")
-                return 0
+            tiles_new = f.read() != raw
+    todo = [n for n in EXTRAS if os.path.isfile(os.path.join(inc, n))
+            and not same_file(os.path.join(inc, n), os.path.join(live, n))]
+    if not tiles_new and not todo:
+        log(region, "nothing to swap (tiles.json already live)")
+        return 0
     try:
         new = json.loads(raw)
         old = {}
         if os.path.isfile(live_tj):
             with open(live_tj) as f:
                 old = json.load(f)
-        gone = sorted(set(old.get("tiles", {})) - set(new["tiles"]))
-        if gone:
-            log(region, f"REFUSED: {len(gone)} live tiles missing from the candidate, e.g. {gone[:5]}")
-            log(region, "live data untouched")
-            return 2
         fresh = []
-        for t, e in sorted(new["tiles"].items()):
-            if os.path.isdir(os.path.join(live, t, e["v"])):
-                continue                                   # this version is already live
-            if not check_tile(region, t, e, inc) or tile_drop(region, t, old.get("tiles", {}).get(t, {}), e):
+        if tiles_new:
+            gone = sorted(set(old.get("tiles", {})) - set(new["tiles"]))
+            if gone:
+                log(region, f"REFUSED: {len(gone)} live tiles missing from the candidate, e.g. {gone[:5]}")
                 log(region, "live data untouched")
                 return 2
-            fresh.append((t, e["v"]))
+            for t, e in sorted(new["tiles"].items()):
+                if os.path.isdir(os.path.join(live, t, e["v"])):
+                    continue                                   # this version is already live
+                if not check_tile(region, t, e, inc) or tile_drop(region, t, old.get("tiles", {}).get(t, {}), e):
+                    log(region, "live data untouched")
+                    return 2
+                fresh.append((t, e["v"]))
         extras = []
-        if os.path.isfile(os.path.join(inc, "communes.json")):
+        if "communes.json" in todo:
             with open(os.path.join(inc, "communes.json")) as f:
                 n_new = len(json.load(f).get("communes", []))
             n_old = 0
@@ -235,7 +260,7 @@ def swap_tiles(region, now=None):
                 log(region, "live data untouched")
                 return 2
             extras.append("communes.json")
-        if os.path.isfile(os.path.join(inc, "basemap.pmtiles")):
+        if "basemap.pmtiles" in todo:
             if not check_basemap(region, os.path.join(inc, "basemap.pmtiles"), os.path.join(live, "basemap.pmtiles")):
                 log(region, "live data untouched")
                 return 2
@@ -243,20 +268,25 @@ def swap_tiles(region, now=None):
     except Exception as e:  # noqa: BLE001
         log(region, f"FAILED: check raised {e!r}")
         return 1
-    log(region, f"check {len(new['tiles'])} tiles: {len(fresh)} new versions, the rest already live")
+    if tiles_new:
+        log(region, f"check {len(new['tiles'])} tiles: {len(fresh)} new versions, the rest already live")
     try:
         os.makedirs(live, exist_ok=True)
         for t, v in fresh:
             os.makedirs(os.path.join(live, t), exist_ok=True)
             link_new(os.path.join(inc, t, v), os.path.join(live, t, v))
         for name in extras:
-            replace_copy(os.path.join(inc, name), os.path.join(live, name))
-        if os.path.isfile(live_tj):
-            replace_copy(live_tj, os.path.join(live, "tiles.prev.json"))
-        replace_copy(tj, live_tj)                         # last: visitors now get the new versions
+            replace_link(os.path.join(inc, name), os.path.join(live, name))
+        if tiles_new:
+            if os.path.isfile(live_tj):
+                replace_copy(live_tj, os.path.join(live, "tiles.prev.json"))
+            replace_copy(tj, live_tj)                         # last: visitors now get the new versions
     except OSError as e:
         log(region, f"FAILED: swap: {e!r}")
         return 1
+    if not tiles_new:   # S396-F2: communes or basemap alone; tiles.json, tiles.prev.json and pruning untouched
+        log(region, "SWAPPED " + ", ".join(extras) + " (tiles.json unchanged)")
+        return 0
     log(region, f"SWAPPED tiles.json ({len(fresh)} new tile versions"
         + (", " + ", ".join(extras) if extras else "") + "; previous kept as tiles.prev.json)")
     keep = {(t, e["v"]) for t, e in new["tiles"].items()}
