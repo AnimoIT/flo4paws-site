@@ -2,6 +2,10 @@
 // script a visitor, and print a JSON record of everything the page shows.
 //   node harness.js <page.html> <finder.js> <fixture.json> [extra-script.js ...] > record.json
 // fixture.json: {"files": {url: json, ...}, "scenario": [...steps], "geo": [lat, lon]}
+// S398: the stub map keeps a camera (getCenter, getZoom). ["pan", lat, lon, zoom] is the visitor's own
+// move (moveend with an originalEvent); fitBounds and flyTo move it too, with no originalEvent, as
+// MapLibre does. ["area"] taps the "Search this area" button if it shows. A record gains an "area"
+// field only on pages that have the button, so records without it are unchanged.
 "use strict";
 const fs = require("fs");
 const crypto = require("crypto");
@@ -23,11 +27,13 @@ class Popup {
 }
 class Marker {
   constructor(o) { this.el = o.element; } setLngLat(p) { this.p = p; return this; } setPopup(pp) { this.pop = pp; return this; }
+  getElement() { return this.el; }
   addTo() { w.__markers.push(this); return this; } remove() { w.__markers = w.__markers.filter((m) => m !== this); }
 }
 class FakeMap {
   constructor(o) {
     this.o = o; this.sources = {}; this.layers = []; this.handlers = {}; w.__map = this;
+    this.c = { lng: o.center[0], lat: o.center[1] }; this.z = o.zoom;
     setTimeout(() => (this.handlers["load"] || []).forEach((f) => f()), 0);
   }
   on(ev, a, b) { const f = b || a; const k = b ? ev + ":" + a : ev; (this.handlers[k] = this.handlers[k] || []).push(f); return this; }
@@ -36,7 +42,14 @@ class FakeMap {
   addSource(id, s) { const self = this; this.sources[id] = { data: s.data, setData(d) { this.data = d; log.push(["setData", id, d.features.length, h(d)]); } }; }
   getSource(id) { return this.sources[id]; }
   addLayer(l, before) { this.layers.push([l.id, JSON.stringify(l.paint || {}), before]); }
-  fitBounds(b, o) { log.push(["fitBounds", h(b.b), o]); } flyTo(o) { log.push(["flyTo", o]); }
+  fitBounds(b, o) {
+    log.push(["fitBounds", h(b.b), o]);
+    const xs = b.b.map((p) => p[0]), ys = b.b.map((p) => p[1]);
+    this.move({ lng: (Math.min(...xs) + Math.max(...xs)) / 2, lat: (Math.min(...ys) + Math.max(...ys)) / 2 }, o.maxZoom || 13, {});
+  }
+  flyTo(o) { log.push(["flyTo", o]); this.move({ lng: o.center[0], lat: o.center[1] }, o.zoom, {}); }
+  move(c, z, ev) { this.c = c; this.z = z; (this.handlers["moveend"] || []).forEach((f) => f(ev)); }
+  getCenter() { return { lng: this.c.lng, lat: this.c.lat }; } getZoom() { return this.z; }
   getCanvas() { return { style: {} }; } setLayoutProperty(...a) { log.push(["layout", ...a]); }
 }
 w.__markers = [];
@@ -69,6 +82,8 @@ function snap(label) {
     markers: w.__markers.map((m) => [m.p, m.el.className, m.el.textContent, m.el.title, m.pop && m.pop.html]),
     attrib: $("qwf-attrib") && $("qwf-attrib").textContent,
     layers: w.__map && w.__map.layers,
+    ...($("qwf-area") ? { area: [$("qwf-area").hidden ? "hidden" : "shown", $("qwf-area").textContent,
+                                 $("qwf-area").parentNode.className, w.__map.getZoom(), w.__map.getCenter()] } : {}),
     log: log.splice(0),
   };
 }
@@ -92,6 +107,8 @@ const tick = (ms = 20) => new Promise((r) => setTimeout(r, ms));
       (w.__map.handlers["click:qwf-paths"] || []).forEach((fn) => fn({ features: [f], lngLat: { lng: 1, lat: 2 } }));
     }
     else if (act === "pick") { const el = w.document.querySelector(a); if (el) el.click(); }
+    else if (act === "pan") { w.__map.move({ lng: b, lat: a }, step[3], { originalEvent: { type: "mouseup" } }); }
+    else if (act === "area") { const el = $("qwf-area"); if (el && !el.hidden) el.click(); else log.push(["noAreaButton"]); }
     await tick(60);
     out.push(snap(step.join(" ")));
   }

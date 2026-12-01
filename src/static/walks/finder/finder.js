@@ -21,7 +21,12 @@
    when a tile lies within COVER_KM; tiles within the start search radius are loaded.
    QWF.tileLoaded(key, url, v), if given, runs once per tile (a region's per-tile files).
    QWF.pointSet(pt, label), if given, runs when a covered search point is set (S396).
-   QWF.centre and QWF.zoom set the opening map view. Without QWF.tiles nothing changes. */
+   QWF.centre and QWF.zoom set the opening map view. Without QWF.tiles nothing changes.
+   Search this area (S398, tile mode only): when the visitor moves the map themselves (a moveend
+   carrying an originalEvent) to zoom AREA_ZOOM or closer and more than AREA_KM from the last
+   search, a button over the map searches around the map's centre (method "area"). The finder's
+   own moves (fitBounds after a search, flyTo from "Show on map") carry no originalEvent and never
+   show it. The dot at an area search's centre is titled T.searchCentre instead of T.you. */
 (function () {
   "use strict";
   var CFG = window.QWF || {};
@@ -32,6 +37,8 @@
   var ASSETS = CFG.assets || "/walks/finder/";
   var TILES = CFG.tiles || null;   // S394: national tiles.json; tile mode when set
   var COVER_KM = 5;                // tile mode: a point within this distance of a tile is covered
+  var AREA = !!TILES;              // S398: "Search this area" (tile mode only; the UK gets it with its tiles)
+  var AREA_KM = 3, AREA_ZOOM = 9;  // S398: show the button beyond this distance, at this zoom or closer
   var GREEN = 75, AMBER = 55;
   var NEAR_KM = 20;          // look for start points within this distance
   var MIN_QUIET_KM = 3;      // a start point needs this much quieter path around it
@@ -82,7 +89,10 @@
     popupLine: function (s, lenM) { return "Score " + s + " · " + (lenM / 1609).toFixed(2) + " miles"; },
     noMap: "The map couldn't load in this browser.",
     unavailable: "Sorry, the walk finder isn't available right now. Please try again later.",
-    updated: function (built) { return " Data updated " + built + "."; }
+    updated: function (built) { return " Data updated " + built + "."; },
+    areaButton: "Search this area",   // S398
+    areaLabel: "this area",
+    searchCentre: "Search centre"
   };
   Object.keys(CFG.text || {}).forEach(function (k) { T[k] = CFG.text[k]; });
 
@@ -374,6 +384,7 @@
   }
 
   function setPoint(pt, label, method) {
+    if (AREA) { state.areaFrom = pt; state.method = method; areaShow(false); }   // S398
     if (TILES) { setPointTiles(pt, label, method); return; }
     var c = state.index.centre;
     if (km(pt, c) > state.index.radius_m / 1000 + 5) { track("qwf_not_covered", { method: method }); status(notCovered(), true); return; }
@@ -482,6 +493,7 @@
     } else {
       state.home.setLngLat([state.point[1], state.point[0]]);
     }
+    if (AREA) state.home.getElement().title = state.method === "area" ? T.searchCentre : T.you;   // S398
     keep.forEach(function (r, i) {
       var el = document.createElement("div");
       el.className = "qwf-marker"; el.textContent = i + 1;
@@ -493,6 +505,33 @@
       bounds.extend([r.st.lon, r.st.lat]);
     });
     if (fit) state.map.fitBounds(bounds, { padding: 50, maxZoom: 13, duration: 600 });
+  }
+
+  // ---------------------------------------------------------------- search this area (S398)
+  function areaShow(on) { if (state.areaBtn) state.areaBtn.hidden = !on; }
+
+  function areaWanted() {   // after the visitor's own move
+    var map = state.map;
+    if (map.getZoom() < AREA_ZOOM) return false;
+    if (!state.areaFrom) return true;   // no search yet: any move will do
+    var c = map.getCenter();
+    return km(state.areaFrom, [c.lat, c.lng]) > AREA_KM;
+  }
+
+  function areaSetup(map) {
+    var b = document.createElement("button");
+    b.type = "button"; b.id = "qwf-area"; b.className = "qwf-area";
+    b.textContent = T.areaButton; b.hidden = true;
+    $("qwf-map").parentNode.appendChild(b);
+    state.areaBtn = b;
+    b.addEventListener("click", function () {
+      var c = map.getCenter();
+      clearChoices();
+      setPoint([c.lat, c.lng], T.areaLabel, "area");
+    });
+    map.on("moveend", function (e) {
+      if (e && e.originalEvent) areaShow(areaWanted());   // the finder's own moves leave it as it is
+    });
   }
 
   // ---------------------------------------------------------------- map
@@ -521,6 +560,7 @@
       var map = new maplibregl.Map({ container: "qwf-map", style: style, center: [c[1], c[0]], zoom: TILES ? (CFG.zoom || 5) : 9.5,
                                      attributionControl: { compact: true }, cooperativeGestures: true });
       map.addControl(new maplibregl.NavigationControl({ showCompass: false }), "top-right");
+      if (AREA) areaSetup(map);
       map.on("load", function () {
         map.addSource("qwf-paths", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
         // draw paths beneath the basemap's labels so place names stay readable
