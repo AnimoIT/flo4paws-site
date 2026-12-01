@@ -277,3 +277,38 @@ Box setup (once): `install -d -o qwpush -g qwpush -m 750 /var/lib/qwpush/incomin
 Test: `python3 test_qw_swap.py OLD_QW_SWAP_PY` (UK: old and new give identical results; France:
 stage, two publishes, every refusal leaves the live tree untouched, a failure part-way leaves
 `tiles.json` alone, pruning).
+
+### Monthly France refresh (S399)
+
+**`qw_fr_refresh.sh [--no-publish]`**: the whole month in one driver: `qw_fr_regions.sh` →
+`qw_fr_month.sh` (3G) → `qw_fr_engine.sh` w1 + w2 in parallel (2500M each; one retry pass, then
+every tile must pass its gates) → `qw_fr_national.py` dedupe/index/gate against the last published
+`tiles.json` (2G) → `qw_fr_publish.py` stage + push. It stops (exit 0) when Geofabrik's newest common
+snapshot is the one already published. Clean-up only after a successful publish: this run's
+downloads, then every run and pub folder but the newest 2 published runs (ruled S399). Communes and
+the basemap stay manual. Exit 0 published or nothing new, 1 failed, 2 refused before starting,
+3 national gate refused; live is unchanged in every non-zero case.
+
+Root runs it and only orchestrates: each step runs as `quietwalks` in its own transient unit with a
+memory cap (`systemd-run --wait`), the clean-up deletions too, so nothing the pipeline user can edit
+runs as root. Install the driver root-owned, not from the clone:
+`install -o root -g root -m 755 tools/quietwalks/qw_fr_refresh.sh /usr/local/sbin/qw-fr-refresh`.
+Its log is `/var/log/qw-fr/refresh-fr-<stamp>.log` (root); step logs are in `runs/<YYMMDD>/logs/`.
+
+Home on zooscape (ruled S399), `~quietwalks/quietwalks-fr/`: `site/` (a flo4paws-site clone checked
+out at a merged commit; the tools are `site/tools/quietwalks/`, the last published `tiles.json` is
+`site/tools/quietwalks/data/fr/tiles.json`), `grid/grid.json`, `yearly/` (the yearly layer caches,
+`qw_layers.py tiles`), `py/` (pyosmium), `runs/<YYMMDD>/` (each month's BASE), `pub/<YYMMDD>/`.
+
+Schedule (ruled S399): root's crontab, the 2nd Sunday of each month at 04:13 UTC (clear of the UK's
+1st Sunday and Monday 09:41); alerting by silence like the UK (quietwalks' crontab):
+
+    13 4 * * 0 [ "$(date +\%d)" -ge 08 ] && [ "$(date +\%d)" -le 14 ] && /usr/local/sbin/qw-fr-refresh >> /var/log/qw-fr/cron.out 2>&1
+    47 9 * * 1 cd ~/quietwalks-fr/site/tools/quietwalks && python3 qw_freshness.py --region fr >> ~/quietwalks-fr/cron-fr.out 2>&1
+
+`regions/fr.json` `public_index` is the live national `tiles.json`, `max_age_days` 40; the heartbeat
+URL goes in `~/.config/quietwalks/heartbeat-fr.url` (chmod 600).
+
+Test: `python3 -I test_qw_fr_refresh.py` (stand-in tools and a fake systemd-run: a good month, nothing
+new, gate refused, engine failing once and for good, push failing, `--no-publish`, retention by
+published runs only, an existing run folder, an older snapshot, low disk, the lock, not root).
