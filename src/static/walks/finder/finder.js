@@ -31,7 +31,7 @@
   "use strict";
   var CFG = window.QWF || {};
   var DATA = CFG.data || "/walks/finder-data/v1/";
-  var PC = "/walks/finder-data/postcodes/";
+  var PC = CFG.postcodes || "/walks/finder-data/postcodes/";   // S401: the apps set their own data host
   var PLACES = PC + "_places.json";   // S387: UK place-name search (built by qw_site_data.py placenames)
   var BASEMAP = CFG.basemap || "/walks/finder-data/basemap.pmtiles";
   var ASSETS = CFG.assets || "/walks/finder/";
