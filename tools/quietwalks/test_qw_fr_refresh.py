@@ -96,6 +96,10 @@ def home(prev_d="261129", runs=()):
     for d in ("grid", "yearly", "py", "runs", "pub"):
         os.makedirs(os.path.join(h, d))
     open(os.path.join(h, "grid", "grid.json"), "w").write("{}")
+    g = ["git", "-C", tools, "-c", "user.name=t", "-c", "user.email=t@t"]   # the tools are a git checkout, as on zooscape
+    subprocess.run(g[:3] + ["init", "-q"], check=True)
+    subprocess.run(g + ["add", "-A"], check=True)
+    subprocess.run(g + ["commit", "-q", "-m", "tools"], check=True)
     for r, published in runs:
         os.makedirs(os.path.join(h, "runs", r, "pbf"))
         os.makedirs(os.path.join(h, "pub", r))
@@ -107,8 +111,8 @@ def home(prev_d="261129", runs=()):
     return t, h, tools, sr
 
 
-def run(t, h, sr, d, extra_env=None, args=(), minfree="0"):
-    env = dict(os.environ, QW_FR_HOME=h, QW_USER=os.environ.get("USER") or "root", QW_LOG_DIR=os.path.join(t, "log"),
+def run(t, h, sr, d, extra_env=None, args=(), minfree="0", user=None):
+    env = dict(os.environ, QW_FR_HOME=h, QW_USER=user or os.environ.get("USER") or "root", QW_LOG_DIR=os.path.join(t, "log"),
                QW_SYSTEMD_RUN=sr, QW_TEST_NOT_ROOT="1", QW_MIN_FREE_GB=minfree, FAKE_D=d, FAKE_TS=ts(d),
                FAKE_CALLS=os.path.join(t, "calls"))
     env.update(extra_env or {})
@@ -133,7 +137,12 @@ def steps(calls):
 
 # 1. a good month, with three older runs (two published, one failed) to clean up
 t, h, tools, sr = home(runs=[("261011", True), ("261108", False), ("261129", True)])
-rc, log, calls = run(t, h, sr, "261206")
+user = None
+if os.getuid() == 0:   # as on zooscape: the tools belong to the pipeline user, not root (S399-F1)
+    os.chmod(t, 0o755)
+    subprocess.run(["chown", "-R", "nobody", tools], check=True)
+    user = "nobody"
+rc, log, calls = run(t, h, sr, "261206", user=user)
 st = [c.split()[0] for c in calls]
 names = [s.split("-", 4)[-1] if s.startswith("qw-fr-") else s for s in st]
 mem = dict((c.split()[0].split("Z-", 1)[1], c.split()[1]) for c in calls)
@@ -153,6 +162,8 @@ check("good month: keeps the newest 2 published runs, drops older and failed one
       ls(os.path.join(h, "runs")) == ["261129", "261206"] and ls(os.path.join(h, "pub")) == ["261129", "261206"], [ls(os.path.join(h, "runs")), ls(os.path.join(h, "pub"))])
 check("good month: kept run 261129 keeps its downloads (only this run's are dropped)", os.path.isdir(os.path.join(h, "runs", "261129", "pbf")))
 check("good month: no .new-* folder left", not [d for d in ls(os.path.join(h, "runs")) if d.startswith(".")])
+head = subprocess.run(["git", "-c", "safe.directory=" + tools, "-C", tools, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+check("good month: log names the tools commit (read as the pipeline user, S399-F1)", f"tools {head} (" in log, log[:300])
 check("good month: log is root-side (QW_LOG_DIR), not in the user's home", os.listdir(os.path.join(t, "log")) and not os.path.exists(os.path.join(h, "logs")))
 shutil.rmtree(t)
 

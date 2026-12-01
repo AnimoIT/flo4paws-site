@@ -77,7 +77,7 @@ done
 [ -d "$H/py" ] || refuse "no $H/py (pyosmium)"
 [ -s "$PREV" ] || refuse "no $PREV (the last published tiles.json, the gate's baseline)"
 [ -d "$H/runs" ] && [ -d "$H/pub" ] || refuse "no $H/runs or $H/pub"
-echo "tools $(git -C "$TOOLS" rev-parse HEAD 2>/dev/null || echo '?') ($TOOLS)"
+echo "tools $(runuser -u "$U" -- git -C "$TOOLS" rev-parse HEAD 2>/dev/null || echo '?') ($TOOLS)"   # as $U: root never runs git in the user's repo (S399-F1)
 FREE=$(df -P -BG "$H" | awk 'NR == 2 {print int($4)}')
 echo "free ${FREE}G (need ${MINFREE}G)"
 [ "${FREE:-0}" -ge "$MINFREE" ] || refuse "only ${FREE}G free on $H, need ${MINFREE}G"
