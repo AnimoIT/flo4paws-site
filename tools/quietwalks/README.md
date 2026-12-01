@@ -101,15 +101,20 @@ French pages, build step B6 of the France spec).
 - **Livestock check:** `python3 qw_livestock_map.py <dir holding out/> map.html` makes the
   map Flo uses to say whether the red livestock paths round Cluny really have stock.
 
-## National build tools (S389–S391), not in the live pipeline yet
+## National build tools (S389–S392), not in the live pipeline yet
 
-Measured on zooscape in `~quietwalks/s389/`, `s390/` and `s391/`; design in
+Measured on zooscape in `~quietwalks/s389/` to `s392/`; design in
 `claude/S389_Quiet_Walks_National_Build_v0_3.md` (ClientFlex project docs).
 
 - **`qw_pbf.py`** writes the engine's Overpass-shaped cache from Geofabrik `.osm.pbf`
   extracts (pyosmium 4.3.2): `header PBF`, `circle PBF[,PBF...] REGION_JSON CACHE_DIR`,
-  `tiles PBF[,PBF...] REGION_JSON OUT_DIR [--zoom 9] [--margin 3000] [--bbox s,w,n,e]`,
-  with `--storage sparse_file_array,<file>` for the node index. Several PBFs (France:
+  `tiles PBF[,PBF...] REGION_JSON OUT_DIR [--zoom 9] [--margin 3000] [--bbox s,w,n,e |
+  --tiles GRID_JSON [--use core|margin]] [--roads]`, with `--storage sparse_file_array,<file>`
+  for the node index. `--tiles` (S392) boxes only a `qw_grid.py` grid's tiles, not every tile
+  in the PBFs' bbox (S391-F3: Geofabrik's régions reach over the borders); `--roads` (S392)
+  also writes `roads_<i>.json`, the minor roads the walk planner uses as connectors
+  (tertiary, unclassified, residential, service without driveways and parking aisles);
+  the engine never reads them. Several PBFs (France:
   Geofabrik's old-région files, ruling Q3) must share one timestamp; they are read one
   after another, duplicates kept once, and `type=boundary` relations split between
   files merged member by member. One PBF gives the same bytes as before.
@@ -142,3 +147,36 @@ Measured on zooscape in `~quietwalks/s389/`, `s390/` and `s391/`; design in
   tiles (4,344/4,344 forests identical; 9 WFS-only, all envelope-only); the yearly job over
   all 244 France tiles ran in 44 min (198 MB RSS, 7.9 GB of caches) and reproduced the 20
   Bourgogne tiles' layer files byte for byte (740/740).
+
+### Monthly France run (S392)
+
+Three steps on zooscape, as `quietwalks`, from a copy of this folder (`qw_pbf.py`,
+`quietwalks_tiles.py`, `regions/fr.json`, the scripts below). `BASE` is a new run folder;
+`QW_GRID` (default `~quietwalks/s391/grid/grid.json`), `QW_YEARLY` (the yearly layer caches,
+default `~quietwalks/s391/tiles_fr`) and `QW_PYOSMIUM` (default `~quietwalks/s389/py`) can be
+set. Each script logs the shas of what it uses; the launch line checks them first.
+
+1. **`qw_fr_regions.sh BASE`** (read-only, about 2 min): the Geofabrik régions whose outline
+   overlaps a core grid tile, and the newest dated snapshot all of them have
+   (`BASE/logs/regions.txt`, `regions.log`).
+2. **`qw_fr_month.sh BASE YYMMDD`** in its own unit, `MemoryMax=3G`: downloads with md5,
+   `qw_pbf.py tiles --tiles --use core --roads` into `BASE/tiles_m`, checks the tiles against
+   the grid (81 OSM files each), copies each tile's 38 yearly layer files in (Q-F3: 119 files),
+   makes `engine_w1` and `engine_w2`, then touches `logs/month.done`.
+3. **`qw_fr_engine.sh BASE w1`** and **`w2`**, each in its own unit, `MemoryMax=2500M`
+   (S392-F1): the engine `--offline` on every other tile; a rerun redoes only failed tiles.
+   **`qw_fr_engine.sh BASE sum`** lists every tile failing a gate (exit 0, no signal,
+   no `missing cache`, no network line, `v1/index.json` present).
+
+**`qw_tile_parity.py NEW_TILES OLD_TILES [OLD_OSM_TILES]`** compares two tile builds: the
+engine's 72 OSM cache files, the layer files and every `v1/` file, per tile.
+
+**Measured (S392, 30 Nov 2026, snapshot 261129, before `--roads`):** 22 régions, 5.04 GB
+(39 min to download on a slow night); `qw_pbf` 52 min, 2.22 GB RSS, all 244 tiles written,
+0 differing border duplicates; layer copy 32 s; `tiles_m` 16 GB. Engine on 2 workers: 61 min,
+mean 30 s a tile, largest 1,912 MB (Paris, `9_259_176`), 680.6 MB of finder data, 130,819
+starts before the national dedupe, every gate passed. Against S390's 20 Bourgogne tiles
+(same snapshot): OSM 1,440/1,440 and path chunks identical, 14/20 tiles byte-identical; the
+rest is S391's 9 envelope-only WFS forests and one start gaining its `reserve` flag (S390-F3).
+`--roads` on the same 20 tiles: +5% time, +24% cache (about +2 GB nationally), the other
+1,440 files unchanged.
