@@ -11,7 +11,14 @@
    gtag (soutenirmonchien.fr) send nothing.
    Regions (S373): a page may set window.QWF before this script to change data paths,
    units, text, sliders, place search and popups. With no window.QWF this is the UK
-   finder, unchanged. See qwf-fr.js for the French region. */
+   finder, unchanged. See qwf-fr.js for the French region.
+   Tiles (S394): with QWF.tiles set (the URL of a national tiles.json) the finder loads
+   z9 tiles instead of one data set: <data><z_x_y>/index.json, chunks/<k>.json and
+   starts.json, each fetched with ?v=<the tile's version>. A start's path list is OSM
+   way ids (engine format 2), so rows are keyed by id across tiles. A point is covered
+   when a tile lies within COVER_KM; tiles within the start search radius are loaded.
+   QWF.tileLoaded(key, url, v), if given, runs once per tile (a region's per-tile files).
+   QWF.centre and QWF.zoom set the opening map view. Without QWF.tiles nothing changes. */
 (function () {
   "use strict";
   var CFG = window.QWF || {};
@@ -20,6 +27,8 @@
   var PLACES = PC + "_places.json";   // S387: UK place-name search (built by qw_site_data.py placenames)
   var BASEMAP = CFG.basemap || "/walks/finder-data/basemap.pmtiles";
   var ASSETS = CFG.assets || "/walks/finder/";
+  var TILES = CFG.tiles || null;   // S394: national tiles.json; tile mode when set
+  var COVER_KM = 5;                // tile mode: a point within this distance of a tile is covered
   var GREEN = 75, AMBER = 55;
   var NEAR_KM = 20;          // look for start points within this distance
   var MIN_QUIET_KM = 3;      // a start point needs this much quieter path around it
@@ -82,8 +91,8 @@
   var SEV = [0, 0.35, 0.7, 1.0];
 
   var $ = function (id) { return document.getElementById(id); };
-  var state = { index: null, chunks: {}, rows: [], starts: null, point: null, map: null,
-                markers: [], levels: {} };
+  var state = { index: null, chunks: {}, rows: TILES ? {} : [], starts: TILES ? [] : null, point: null, map: null,
+                markers: [], levels: {}, tiles: null, tidx: {}, tload: {} };
 
   function track(name, params) {
     try { if (typeof window.gtag === "function") window.gtag("event", name, params || {}); } catch (e) { /* never break the finder */ }
@@ -181,6 +190,82 @@
     }));
   }
 
+  // ---------------------------------------------------------------- tiles (S394)
+  function nearBox(pt, b) {   // km from pt to a [minLon, minLat, maxLon, maxLat] box
+    var lat = Math.max(b[1], Math.min(pt[0], b[3])), lon = Math.max(b[0], Math.min(pt[1], b[2]));
+    return km(pt, [lat, lon]);
+  }
+
+  function tilesNear(pt, radiusKm) {
+    return Object.keys(state.tiles.tiles).filter(function (t) {
+      var c = state.tiles.tiles[t].core;   // [south, west, north, east]
+      return nearBox(pt, [c[1], c[0], c[3], c[2]]) <= radiusKm;
+    }).sort();
+  }
+
+  function tileUrl(t) { return DATA + t + "/"; }
+  function ver(t) { return "?v=" + encodeURIComponent(state.tiles.tiles[t].v); }
+
+  function loadTile(t) {   // the tile's index and starts (and a region's extras), once
+    if (state.tload[t]) return state.tload[t];
+    state.tload[t] = Promise.all([
+      getJSON(tileUrl(t) + "index.json" + ver(t)),
+      getJSON(tileUrl(t) + "starts.json" + ver(t)),
+      CFG.tileLoaded ? CFG.tileLoaded(t, tileUrl(t), state.tiles.tiles[t].v) : null
+    ]).then(function (res) {
+      state.tidx[t] = res[0];
+      res[1].forEach(function (st) {   // decode way-id gaps once
+        var n = 0, nums = st[4].map(function (d) { n += d; return n; });
+        state.starts.push({ lat: st[0], lon: st[1], name: st[2], flags: st[3], nums: nums });
+      });
+    }, function (e) {
+      delete state.tload[t];   // not cached: a later search tries again
+      throw e;
+    });
+    return state.tload[t];
+  }
+
+  function loadTileChunks(pt, radiusKm, ts) {
+    var todo = [];
+    ts.forEach(function (t) {
+      var idx = state.tidx[t];
+      Object.keys(idx.chunks).forEach(function (k) {
+        if (!state.chunks[t + "/" + k] && nearBox(pt, idx.chunks[k].bbox) <= radiusKm) todo.push([t, k]);
+      });
+    });
+    return Promise.all(todo.map(function (x) {
+      return getJSON(tileUrl(x[0]) + "chunks/" + x[1] + ".json" + ver(x[0])).then(function (rows) {
+        state.chunks[x[0] + "/" + x[1]] = rows;
+        rows.forEach(function (r) { state.rows[r[0]] = r; });
+      });
+    }));
+  }
+
+  function setPointTiles(pt, label, method) {
+    if (!tilesNear(pt, COVER_KM).length) { track("qwf_not_covered", { method: method }); status(notCovered(), true); return; }
+    track("qwf_search", { method: method });
+    state.point = pt; state.label = label;
+    status(T.loadingNear(label));
+    var radius = NEAR_KM + (state.tiles.start_radius_m || 1500) / 1000 + 1;
+    var ts = tilesNear(pt, radius);
+    Promise.all(ts.map(loadTile)).then(function () {
+      return loadTileChunks(pt, radius, ts);
+    }).then(function () {
+      refresh(true);
+    }).catch(function () {
+      status(T.dataFailed, true);
+    });
+  }
+
+  function tilesCentre() {
+    var s = 90, w = 180, n = -90, e = -180;
+    Object.keys(state.tiles.tiles).forEach(function (t) {
+      var c = state.tiles.tiles[t].core;
+      s = Math.min(s, c[0]); w = Math.min(w, c[1]); n = Math.max(n, c[2]); e = Math.max(e, c[3]);
+    });
+    return [(s + n) / 2, (w + e) / 2];
+  }
+
   // ---------------------------------------------------------------- location
   function normalisePostcode(v) {
     var s = (v || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
@@ -202,7 +287,7 @@
     });
   }
 
-  function notCovered() { return T.notCovered(state.index); }
+  function notCovered() { return T.notCovered(TILES ? state.tiles : state.index); }
 
   // S387: one box for a postcode, a postcode district (NG13) or a place name. A full postcode
   // takes exactly the old path. Anything else is tried as a district, then as a place; if the
@@ -286,6 +371,7 @@
   }
 
   function setPoint(pt, label, method) {
+    if (TILES) { setPointTiles(pt, label, method); return; }
     var c = state.index.centre;
     if (km(pt, c) > state.index.radius_m / 1000 + 5) { track("qwf_not_covered", { method: method }); status(notCovered(), true); return; }
     track("qwf_search", { method: method });
@@ -311,12 +397,12 @@
     var feats = [];
     var scores = {};
     Object.keys(state.chunks).forEach(function (k) {
-      var base = state.index.chunks[k].base;
+      var base = TILES ? 0 : state.index.chunks[k].base;
       state.chunks[k].forEach(function (r, i) {
-        var s = score(r);
-        scores[base + i] = s;
+        var s = score(r), n = TILES ? r[0] : base + i;   // tiles: rows keyed by way id
+        scores[n] = s;
         if (quietOnly && s < GREEN) return;
-        feats.push({ type: "Feature", properties: { s: s, n: base + i },
+        feats.push({ type: "Feature", properties: { s: s, n: n },
                      geometry: { type: "LineString", coordinates: r[8] } });
       });
     });
@@ -428,8 +514,8 @@
       style.glyphs = abs(ASSETS) + "fonts/{fontstack}/{range}.pbf";
       style.sprite = abs(ASSETS) + "sprites/light";
       style.sources.protomaps.url = "pmtiles://" + abs(BASEMAP);
-      var c = state.index.centre;
-      var map = new maplibregl.Map({ container: "qwf-map", style: style, center: [c[1], c[0]], zoom: 9.5,
+      var c = TILES ? (CFG.centre || tilesCentre()) : state.index.centre;
+      var map = new maplibregl.Map({ container: "qwf-map", style: style, center: [c[1], c[0]], zoom: TILES ? (CFG.zoom || 5) : 9.5,
                                      attributionControl: { compact: true }, cooperativeGestures: true });
       map.addControl(new maplibregl.NavigationControl({ showCompass: false }), "top-right");
       map.on("load", function () {
@@ -468,8 +554,8 @@
       var a = e.target.closest && e.target.closest('a[href^="https://www.google.com/maps/dir/"]');
       if (a) track("qwf_directions");
     });
-    getJSON(DATA + "index.json").then(function (idx) {
-      state.index = idx;
+    getJSON(TILES || DATA + "index.json").then(function (idx) {
+      if (TILES) state.tiles = idx; else state.index = idx;
       $("qwf-attrib").insertAdjacentText("beforeend", T.updated(idx.built));
       return initMap();
     }).catch(function () {

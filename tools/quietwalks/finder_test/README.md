@@ -18,3 +18,16 @@ now also tries `postcodes/XX1.json` (a district) and `postcodes/_places.json` (a
 showing the same "doesn't look like a UK postcode" message. Every status, list, marker and map
 layer is otherwise identical.
 UK_RECORD_SHA256: 122ee68e2982b5d8515847feb467f414c95204927a296bb39c5d96a7fc5592b8
+
+## Tile mode test (S394)
+
+`finder.js` has a tile mode, used only when a page sets `QWF.tiles` (the URL of a national
+`tiles.json` from `../qw_fr_national.py index`); without it the UK record above is unchanged
+(S394 reproduced `122ee68e…`). `test_tiles.py` builds three made-up z9 tiles, runs them
+through `qw_fr_national.py` dedupe/index/gate, serves the result to `harness.js` and checks
+what a visitor sees: a start whose paths lie in two tiles, a neighbour tile loaded from
+10 km away, `?v=` on every tile URL, no refetch on a repeat search, "not covered" off the
+grid, a failing tile reported and retried.
+
+    cd tools/quietwalks/finder_test
+    python3 -I test_tiles.py                  # build/ finder and page, ../qw_fr_national.py
