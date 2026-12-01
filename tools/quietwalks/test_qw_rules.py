@@ -55,6 +55,28 @@ class Check(unittest.TestCase):
     def test_missing_dept(self):
         self.mutate(lambda r: r["hunting"].pop("69"), "hunting.69: no season in force")
 
+    def test_generic_bad_level(self):   # S396
+        self.mutate(lambda r: r["generic"]["periods"][0].update({"level": "suspended"}), "generic.periods[0]: level")
+
+    def test_generic_bad_mmdd(self):
+        self.mutate(lambda r: r["generic"]["periods"][1].update({"to": "02-30"}), "generic.periods[1].to")
+
+    def test_generic_no_periods(self):
+        self.mutate(lambda r: r["generic"].update({"periods": []}), "generic: no periods")
+
+    def test_generic_state(self):
+        st = q.state_on(RULES, "75", dt.date(2027, 1, 15))
+        self.assertEqual((st["level"], st.get("generic"), st.get("stale")), ("battue", True, None))
+        self.assertEqual(q.state_on(RULES, "75", dt.date(2026, 5, 10))["level"], "stalk")
+        self.assertEqual(q.state_on(RULES, "", dt.date(2026, 3, 31))["level"], "battue")      # wrap, last day
+        self.assertEqual(q.state_on(RULES, None, dt.date(2026, 4, 1))["level"], "stalk")
+        self.assertEqual(q.state_on(RULES, "2A", dt.date(2026, 8, 15))["level"], "battue")
+        self.assertNotIn("generic", q.state_on(RULES, "71", dt.date(2027, 1, 15)))           # hand-entered wins
+        self.assertTrue(q.state_on(RULES, "71", dt.date(2027, 7, 15)).get("stale"))          # covered, out of season
+        bare = copy.deepcopy(RULES)
+        bare.pop("generic")
+        self.assertTrue(q.state_on(bare, "75", dt.date(2027, 1, 15)).get("stale"))          # no block: as before
+
     def test_stale_season(self):
         self.assertTrue(any("no season in force" in x for x in errs(RULES, today=dt.date(2027, 8, 1))))
 

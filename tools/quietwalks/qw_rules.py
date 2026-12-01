@@ -10,7 +10,12 @@
   - within a département, the spans of its seasons don't overlap;
   - every coverage département has a season in force on --today (default: today);
   - public holidays fall inside the season they're listed under;
-  - ONF days fall inside the forest's département's season, and (with --forests) the forest exists.
+  - ONF days fall inside the forest's département's season, and (with --forests) the forest exists;
+  - (S396) the generic season, if present, has known levels and valid month-days.
+
+Outside coverage_depts (and for a path with no département) state_on() uses the generic season
+(S396, ruling Q6): month-day windows, the same every year, marked assumed. Without a generic
+block those départements get the stale state, as before.
 
 state_on() is the reference for the page (B5): finder.js must give the same answers.
 Standard library only.
@@ -133,6 +138,15 @@ def check(rules, today, forests=None):
             src = s.get("source") or {}
             if not src.get("url"):
                 errors.append(f"onf.{fid}.{skey}: missing source.url")
+    g = rules.get("generic")
+    if g is not None:
+        if not g.get("periods"):
+            errors.append("generic: no periods")
+        for i, p in enumerate(g.get("periods") or []):
+            if p.get("level") not in LEVELS or p.get("level") in ("closed", "suspended"):
+                errors.append(f"generic.periods[{i}]: level {p.get('level')!r} not allowed in a period")
+            _mmdd(p.get("from"), f"generic.periods[{i}].from", errors)
+            _mmdd(p.get("to"), f"generic.periods[{i}].to", errors)
     lr = rules["lead_rule"]
     _mmdd(lr.get("from"), "lead_rule.from", errors)
     _mmdd(lr.get("to"), "lead_rule.to", errors)
@@ -157,6 +171,21 @@ def _in_mmdd(day, a, b):
     return (m1, d1) <= (day.month, day.day) <= (m2, d2)
 
 
+def _in_mmdd_wrap(day, a, b):
+    """Like _in_mmdd, but a window whose end is before its start runs over New Year (09-13..02-28)."""
+    if a <= b:
+        return _in_mmdd(day, a, b)
+    return _in_mmdd(day, a, "12-31") or _in_mmdd(day, "01-01", b)
+
+
+def generic_state(rules, day):
+    """S396: the assumed national season, for a département without hand-entered rules."""
+    g = rules["generic"]
+    active = [p for p in g["periods"] if _in_mmdd_wrap(day, p["from"], p["to"])]
+    level = max((p["level"] for p in active), key=RANK.get, default="closed")
+    return {"level": level, "generic": True, "periods": [p["what"] for p in active], "notes": []}
+
+
 def state_on(rules, dept, day, forest_id=None):
     """Today's hunting state for one département: level, the period, notes. The page's reference."""
     v = rules["vineyards"]
@@ -166,6 +195,10 @@ def state_on(rules, dept, day, forest_id=None):
         "harvest": (dt.date.fromisoformat(h["from"]) <= day <= dt.date.fromisoformat(h["to"])) if h else
         _in_mmdd(day, v["harvest_default"]["from"], v["harvest_default"]["to"]),
     }
+    if dept not in rules["coverage_depts"] and rules.get("generic"):
+        out = generic_state(rules, day)
+        out.update(common)
+        return out
     seasons = rules["hunting"].get(dept) or {}
     cur = None
     for skey, s in seasons.items():

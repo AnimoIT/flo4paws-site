@@ -63,6 +63,8 @@ OPN_COLS = ["ID", "NAMES_URI", "NAME1", "NAME1_LANG", "NAME2", "NAME2_LANG", "TY
             "RELATED_SPATIAL_OBJECT", "SAME_AS_DBPEDIA", "SAME_AS_GEONAMES"]
 EXTRA_KM = 5            # postcodes this far beyond the path coverage still resolve
 GEO_API = "https://geo.api.gouv.fr/departements/{d}/communes?fields=nom,code,codesPostaux,centre,population&format=json"
+GEO_ALL = "https://geo.api.gouv.fr/communes?fields=nom,code,codesPostaux,centre,population&format=json"   # S396
+NATIONAL_MIN_COMMUNES = 30000   # S396: metropolitan France has about 34,800; refuse anything far short
 BASEMAP_EXTRA_KM = 10   # basemap a little wider than the paths
 BASEMAP_MAXZOOM = 15
 
@@ -237,10 +239,46 @@ def build_placenames(out_dir):
         + ", ".join(f"{k} {v}" for k, v in sorted(by.items())))
 
 
+def _write_communes(out_dir, rows):
+    rows.sort(key=lambda r: r[1])
+    doc = {"format": 1, "region": qw.REGION_ID, "fields": ["name", "insee", "postcodes", "lat", "lon", "pop"],
+           "source": "geo.api.gouv.fr (Etalab, La Poste, IGN), Licence Ouverte 2.0", "communes": rows}
+    tmp = os.path.join(out_dir, "communes.json.tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(doc, f, ensure_ascii=False, separators=(",", ":"))
+    os.replace(tmp, os.path.join(out_dir, "communes.json"))
+
+
+def build_communes_national(out_dir):
+    """S396: every metropolitan commune (Corsica included, overseas 97x left out), no radius cut."""
+    os.makedirs(qw.CACHE, exist_ok=True)
+    cache = os.path.join(qw.CACHE, "communes_all.json")
+    if not os.path.exists(cache):
+        log("downloading all communes (about 5 MB)")
+        data = fetch(GEO_ALL, timeout=300)
+        json.loads(data)                          # refuse to cache anything that isn't JSON
+        with open(cache + ".tmp", "wb") as f:
+            f.write(data)
+        os.replace(cache + ".tmp", cache)
+    with open(cache, encoding="utf-8") as f:
+        allc = json.load(f)
+    rows = [[c["nom"], c["code"], sorted(c.get("codesPostaux") or []),
+             round(c["centre"]["coordinates"][1], 5), round(c["centre"]["coordinates"][0], 5), c.get("population") or 0]
+            for c in allc if not c["code"].startswith("97") and c.get("centre")]
+    if len(rows) < NATIONAL_MIN_COMMUNES:
+        raise SystemExit(f"communes: only {len(rows)} metropolitan communes (expected over "
+                         f"{NATIONAL_MIN_COMMUNES}); nothing written")
+    _write_communes(out_dir, rows)
+    log(f"communes (national): read {len(allc)}, kept {len(rows)} metropolitan")
+
+
 def build_communes(out_dir):
     """French place search: one communes.json of [name, insee, [postcodes], lat, lon, population]."""
     if qw.REGION["places"] != "communes":
         raise SystemExit(f"communes: region {qw.REGION_ID} uses place source {qw.REGION['places']!r}")
+    if qw.REGION.get("communes_scope") == "national":
+        build_communes_national(out_dir)
+        return
     depts = qw.REGION["communes_depts"]
     lim = qw.RADIUS_M + EXTRA_KM * 1000
     os.makedirs(qw.CACHE, exist_ok=True)
@@ -265,13 +303,7 @@ def build_communes(out_dir):
                              round(lat, 5), round(lon, 5), c.get("population") or 0])
     if not rows:
         raise SystemExit("communes: none inside the coverage; check centre and communes_depts")
-    rows.sort(key=lambda r: r[1])
-    doc = {"format": 1, "region": qw.REGION_ID, "fields": ["name", "insee", "postcodes", "lat", "lon", "pop"],
-           "source": "geo.api.gouv.fr (Etalab, La Poste, IGN), Licence Ouverte 2.0", "communes": rows}
-    tmp = os.path.join(out_dir, "communes.json.tmp")
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(doc, f, ensure_ascii=False, separators=(",", ":"))
-    os.replace(tmp, os.path.join(out_dir, "communes.json"))
+    _write_communes(out_dir, rows)
     log(f"communes: read {seen} in {len(depts)} departements, kept {len(rows)} within {lim / 1000:.0f} km")
 
 
@@ -320,16 +352,28 @@ def latest_build():
     raise SystemExit("no Protomaps daily build found in the last 10 days")
 
 
+def basemap_box():
+    """(bbox string, maxzoom). S396: a region may set basemap_bbox [W, S, E, N] and basemap_maxzoom
+    (national France); otherwise the coverage circle plus BASEMAP_EXTRA_KM at BASEMAP_MAXZOOM."""
+    zoom = int(qw.REGION.get("basemap_maxzoom") or BASEMAP_MAXZOOM)
+    b = qw.REGION.get("basemap_bbox")
+    if b:
+        if len(b) != 4 or not (b[0] < b[2] and b[1] < b[3]):
+            raise SystemExit(f"basemap_bbox must be [west, south, east, north], got {b!r}")
+        return ",".join(f"{x:.4f}" for x in b), zoom
+    r = qw.RADIUS_M + BASEMAP_EXTRA_KM * 1000
+    dlat, dlon = r / qw.KY, r / qw.KX
+    return (f"{qw.CENTRE_LON - dlon:.4f},{qw.CENTRE_LAT - dlat:.4f},"
+            f"{qw.CENTRE_LON + dlon:.4f},{qw.CENTRE_LAT + dlat:.4f}"), zoom
+
+
 def build_basemap(out_dir):
     exe = pmtiles_bin()
     src = latest_build()
-    r = qw.RADIUS_M + BASEMAP_EXTRA_KM * 1000
-    dlat, dlon = r / qw.KY, r / qw.KX
-    bbox = (f"{qw.CENTRE_LON - dlon:.4f},{qw.CENTRE_LAT - dlat:.4f},"
-            f"{qw.CENTRE_LON + dlon:.4f},{qw.CENTRE_LAT + dlat:.4f}")
+    bbox, zoom = basemap_box()
     tmp = os.path.join(out_dir, "basemap.pmtiles.tmp")
-    log(f"extracting {src} bbox {bbox} maxzoom {BASEMAP_MAXZOOM}")
-    subprocess.run([exe, "extract", src, tmp, f"--bbox={bbox}", f"--maxzoom={BASEMAP_MAXZOOM}",
+    log(f"extracting {src} bbox {bbox} maxzoom {zoom}")
+    subprocess.run([exe, "extract", src, tmp, f"--bbox={bbox}", f"--maxzoom={zoom}",
                     "--download-threads=4"], check=True)
     subprocess.run([exe, "verify", tmp], check=True)
     os.replace(tmp, os.path.join(out_dir, "basemap.pmtiles"))
