@@ -15,11 +15,22 @@ the live copy and swaps it in, keeping the previous copy as <name>.prev:
   basemap.pmtiles.candidate   -> <live>/basemap.pmtiles (PMTiles header, size down no
                                                        more than 15%)
 
+France (S396) is a TILE region: INCOMING/fr/ holds the whole national tree as qw_fr_publish.py
+staged it (<z_x_y>/<v>/..., tiles.json, optional communes.json and basemap.pmtiles) and stays
+there between publishes, so rsync sends only new tile versions. Every check runs before
+anything changes: each tile's folder rehashes to its <v>, has index.json, starts.json and every
+chunk; no tile present in the live tiles.json disappears; no tile's paths, starts or chunks drop
+more than 15%; communes and basemap as above. Then each NEW <z_x_y>/<v>/ is hard-linked into
+the web root (an existing version is never rewritten), communes/basemap swapped like the UK's,
+and tiles.json written LAST (previous kept as tiles.prev.json). Versions used by neither
+tiles.json and older than PRUNE_DAYS are then removed.
+
 Whatever the client asks to run is ignored: the region comes from this script's own
 argument in authorized_keys. Exit codes: 0 swapped (or nothing to do), 1 failed,
 2 a check refused a candidate. A refused candidate stays in INCOMING for inspection;
 the live copy is never touched unless its check passed.
 """
+import hashlib
 import json
 import os
 import shutil
@@ -27,8 +38,11 @@ import sys
 import time
 
 INCOMING = "/var/lib/qwpush/incoming"
-LIVE = {"uk": "/var/www/quietwalks-data"}     # add "fr" in B6
+LIVE = {"uk": "/var/www/quietwalks-data",
+        "fr": "/var/www/quietwalks-fr-data/tuiles"}   # S396: served at soutenirmonchien.fr/balades/donnees/tuiles/
+TILE_REGIONS = ("fr",)
 MAX_DROP = 0.15
+PRUNE_DAYS = 7
 LOG = "/var/lib/qwpush/qw-swap.log"
 
 
@@ -99,11 +113,168 @@ def swap_in(cand, live):
     os.rename(cand, live)
 
 
+# ---------------------------------------------------------------- tile regions (S396)
+def _files(root):
+    out = []
+    for dp, dn, fn in os.walk(root):
+        for f in fn:
+            p = os.path.join(dp, f)
+            out.append((os.path.relpath(p, root).replace(os.sep, "/"), p))
+    return sorted(out)
+
+
+def tile_version(root):   # the hash qw_fr_national.py writes as v
+    h = hashlib.sha256()
+    for rel, p in _files(root):
+        with open(p, "rb") as f:
+            h.update(rel.encode("utf-8") + b"\0" + hashlib.sha256(f.read()).hexdigest().encode("ascii") + b"\n")
+    return h.hexdigest()[:16]
+
+
+def check_tile(region, t, e, inc):
+    d = os.path.join(inc, t, e["v"])
+    if not os.path.isdir(d):
+        log(region, f"REFUSED: {t}/{e['v']} not in the candidate")
+        return False
+    if tile_version(d) != e["v"]:
+        log(region, f"REFUSED: {t}/{e['v']} files do not hash to {e['v']}")
+        return False
+    with open(os.path.join(d, "index.json")) as f:
+        idx = json.load(f)
+    missing = [k for k in idx.get("chunks", {}) if not os.path.isfile(os.path.join(d, "chunks", k + ".json"))]
+    if missing or not os.path.isfile(os.path.join(d, "starts.json")):
+        log(region, f"REFUSED: {t}/{e['v']} incomplete (missing chunks {missing[:5]} or starts.json)")
+        return False
+    return True
+
+
+def tile_drop(region, t, old, new):
+    for k in ("paths", "starts", "chunks"):
+        if old.get(k) and new.get(k, 0) < old[k] * (1 - MAX_DROP):
+            log(region, f"REFUSED: {t} {k} fell from {old[k]} to {new.get(k, 0)}")
+            return True
+    return False
+
+
+def link_new(src, dst):
+    tmp = dst + ".tmp"
+    if os.path.exists(tmp):
+        shutil.rmtree(tmp)
+    os.makedirs(tmp)
+    for rel, p in _files(src):
+        q = os.path.join(tmp, rel)
+        os.makedirs(os.path.dirname(q), exist_ok=True)
+        os.link(p, q)
+    os.rename(tmp, dst)
+
+
+def replace_copy(src, dst):
+    shutil.copyfile(src, dst + ".tmp")
+    os.chmod(dst + ".tmp", 0o644)
+    os.replace(dst + ".tmp", dst)
+
+
+def prune(region, live, keep, now):
+    gone = 0
+    for t in sorted(os.listdir(live)):
+        td = os.path.join(live, t)
+        if not os.path.isdir(td):
+            continue
+        for v in sorted(os.listdir(td)):
+            vd = os.path.join(td, v)
+            if (t, v) in keep or not os.path.isdir(vd) or now - os.path.getmtime(vd) < PRUNE_DAYS * 86400:
+                continue
+            shutil.rmtree(vd)
+            gone += 1
+    if gone:
+        log(region, f"pruned {gone} old tile versions")
+
+
+def swap_tiles(region, now=None):
+    inc, live = os.path.join(INCOMING, region), LIVE[region]
+    tj = os.path.join(inc, "tiles.json")
+    if not os.path.isfile(tj):
+        log(region, "nothing to swap")
+        return 0
+    with open(tj, "rb") as f:
+        raw = f.read()
+    live_tj = os.path.join(live, "tiles.json")
+    if os.path.isfile(live_tj):
+        with open(live_tj, "rb") as f:
+            if f.read() == raw:
+                log(region, "nothing to swap (tiles.json already live)")
+                return 0
+    try:
+        new = json.loads(raw)
+        old = {}
+        if os.path.isfile(live_tj):
+            with open(live_tj) as f:
+                old = json.load(f)
+        gone = sorted(set(old.get("tiles", {})) - set(new["tiles"]))
+        if gone:
+            log(region, f"REFUSED: {len(gone)} live tiles missing from the candidate, e.g. {gone[:5]}")
+            log(region, "live data untouched")
+            return 2
+        fresh = []
+        for t, e in sorted(new["tiles"].items()):
+            if os.path.isdir(os.path.join(live, t, e["v"])):
+                continue                                   # this version is already live
+            if not check_tile(region, t, e, inc) or tile_drop(region, t, old.get("tiles", {}).get(t, {}), e):
+                log(region, "live data untouched")
+                return 2
+            fresh.append((t, e["v"]))
+        extras = []
+        if os.path.isfile(os.path.join(inc, "communes.json")):
+            with open(os.path.join(inc, "communes.json")) as f:
+                n_new = len(json.load(f).get("communes", []))
+            n_old = 0
+            if os.path.isfile(os.path.join(live, "communes.json")):
+                with open(os.path.join(live, "communes.json")) as f:
+                    n_old = len(json.load(f).get("communes", []))
+            if too_low(region, "communes", n_old, n_new):
+                log(region, "live data untouched")
+                return 2
+            extras.append("communes.json")
+        if os.path.isfile(os.path.join(inc, "basemap.pmtiles")):
+            if not check_basemap(region, os.path.join(inc, "basemap.pmtiles"), os.path.join(live, "basemap.pmtiles")):
+                log(region, "live data untouched")
+                return 2
+            extras.append("basemap.pmtiles")
+    except Exception as e:  # noqa: BLE001
+        log(region, f"FAILED: check raised {e!r}")
+        return 1
+    log(region, f"check {len(new['tiles'])} tiles: {len(fresh)} new versions, the rest already live")
+    try:
+        os.makedirs(live, exist_ok=True)
+        for t, v in fresh:
+            os.makedirs(os.path.join(live, t), exist_ok=True)
+            link_new(os.path.join(inc, t, v), os.path.join(live, t, v))
+        for name in extras:
+            replace_copy(os.path.join(inc, name), os.path.join(live, name))
+        if os.path.isfile(live_tj):
+            replace_copy(live_tj, os.path.join(live, "tiles.prev.json"))
+        replace_copy(tj, live_tj)                         # last: visitors now get the new versions
+    except OSError as e:
+        log(region, f"FAILED: swap: {e!r}")
+        return 1
+    log(region, f"SWAPPED tiles.json ({len(fresh)} new tile versions"
+        + (", " + ", ".join(extras) if extras else "") + "; previous kept as tiles.prev.json)")
+    keep = {(t, e["v"]) for t, e in new["tiles"].items()}
+    keep |= {(t, e["v"]) for t, e in old.get("tiles", {}).items()}
+    try:
+        prune(region, live, keep, now or time.time())
+    except OSError as e:
+        log(region, f"prune skipped: {e!r}")
+    return 0
+
+
 def main():
     region = sys.argv[1] if len(sys.argv) == 2 else ""
     if region not in LIVE:
         print(f"qw-swap: unknown region {region!r}", file=sys.stderr)
         return 1
+    if region in TILE_REGIONS:
+        return swap_tiles(region)
     inc, live = os.path.join(INCOMING, region), LIVE[region]
     plan = [("v1.candidate", "v1", check_v1),
             ("postcodes.candidate", "postcodes", check_postcodes),

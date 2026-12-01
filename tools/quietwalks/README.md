@@ -237,3 +237,37 @@ index 2 s, gate 20 s (370 MB).
 
 Tests: `python3 test_site_data_fr.py` (offline); `test_qw_rules.py` and `test_qwf_rules_js.py`
 cover the generic season; `finder_test/test_tiles.py` and `finder_test/test_qwf_fr.js`.
+
+### Publishing France (S396)
+
+**`qw_fr_publish.py`** (zooscape, as `quietwalks`), after a gated national pass:
+
+    python3 qw_fr_publish.py stage BASE/fr_v1 BASE/pub [--communes FILE] [--basemap FILE]
+    python3 qw_fr_publish.py push BASE/pub [--dry-run]
+
+`stage` builds the tree as the web serves it, every file a hard link: `<z_x_y>/<v>/...` from
+`fr_v1/<z_x_y>/v1/`, `tiles.json`, and the national `communes.json` / `basemap.pmtiles` when
+given. It refuses unless `gate.json` is PASS and every tile's files rehash to its `v`. `push`
+rsyncs it with the write-only key into `/var/lib/qwpush/incoming/fr/` (kept between publishes, so
+only new tile versions travel) and runs `qw-swap fr` with the swap key (`regions/fr.json`
+`publish`). On success the published `tiles.json` is kept as `data/fr/tiles.json`, the next
+gate's `PREV_TILES_JSON`.
+
+**`qw-swap fr`** (box, tile mode; `qw-swap uk` unchanged): checks everything first (each new
+tile version rehashes to its name and has its index, starts and chunks; no live tile disappears;
+no tile's paths, starts or chunks drop more than 15%; communes and basemap as the UK's), then
+hard-links only the NEW `<z_x_y>/<v>/` folders into `/var/www/quietwalks-fr-data/tuiles/`,
+swaps `communes.json` / `basemap.pmtiles`, and writes `tiles.json` last (previous kept as
+`tiles.prev.json`). Versions used by neither `tiles.json` and older than 7 days are pruned.
+Exit 0 swapped or nothing to do, 1 failed, 2 refused (live untouched).
+
+Box setup (once): `install -d -o qwpush -g qwpush -m 750 /var/lib/qwpush/incoming/fr`;
+`install -d -o qwpush -g qwpush -m 755 /var/www/quietwalks-fr-data/tuiles`; in
+`~qwpush/.ssh/authorized_keys`:
+
+    command="/usr/bin/rrsync -wo /var/lib/qwpush/incoming/fr",restrict ssh-ed25519 AAAA... qw-push-fr
+    command="/usr/local/bin/qw-swap fr",restrict ssh-ed25519 AAAA... qw-swap-fr
+
+Test: `python3 test_qw_swap.py OLD_QW_SWAP_PY` (UK: old and new give identical results; France:
+stage, two publishes, every refusal leaves the live tree untouched, a failure part-way leaves
+`tiles.json` alone, pruning).
