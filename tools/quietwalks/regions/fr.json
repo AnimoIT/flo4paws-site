@@ -40,6 +40,12 @@
  "attribution": "Données cartographiques © les contributeurs d'OpenStreetMap (ODbL). Cultures, vignes, prairies : IGN – RPG ; forêts : IGN – Masque forêt, ONF – Forêts publiques ; limites : IGN – Admin Express. Licence Ouverte 2.0.",
  "quarterly_site_data": false,
  "local_data": "data/fr",
+ "publish": {
+  "ssh": "qwpush@204.168.132.118",
+  "push_key": "~/.ssh/qw_push_fr",
+  "swap_key": "~/.ssh/qw_swap_fr",
+  "note": "S396: qw_fr_publish.py push. Box: rrsync -wo /var/lib/qwpush/incoming/fr and qw-swap fr; web root /var/www/quietwalks-fr-data/tuiles (soutenirmonchien.fr/balades/donnees/tuiles/)"
+ },
  "layers": {
   "wood": {
    "osm_tags": {
