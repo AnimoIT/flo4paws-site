@@ -120,6 +120,17 @@ def ssh_opts(key):
             "-o", "ConnectTimeout=30"]
 
 
+def rsync_cmds(pub, dest, rsh=None, dry_run=False):
+    """The two rsync runs of a push (S396). 1: the whole tree with --delete; tile folders are
+    named by version, so rsync's quick check (size + mtime) is safe for them. 2: the small control
+    files again with --checksum: a new tiles.json can match the old one's size and mtime second
+    (found by test_qw_swap.py with real rsync, S396 C5), and the quick check would skip it."""
+    base = ["rsync", "-rt", "--chmod=D755,F644"] + (["-e", rsh] if rsh else []) + \
+        (["--dry-run", "--itemize-changes"] if dry_run else [])
+    ctrl = [os.path.join(pub, f) for f in ("tiles.json", "communes.json") if os.path.isfile(os.path.join(pub, f))]
+    return [base + ["--delete", pub.rstrip("/") + "/", dest], base + ["--checksum"] + ctrl + [dest]]
+
+
 def cmd_push(pub, dry_run=False):
     pub = os.path.abspath(pub)
     region = json.load(open(os.path.join(HERE, "regions", "fr.json"), encoding="utf-8"))
@@ -128,14 +139,11 @@ def cmd_push(pub, dry_run=False):
         die("regions/fr.json has no publish block (ssh, push_key, swap_key)")
     if not os.path.isfile(os.path.join(pub, "tiles.json")):
         die(f"{pub}/tiles.json missing: stage first")
-    rsync = ["rsync", "-rt", "--delete", "--chmod=D755,F644", "-e", " ".join(ssh_opts(P["push_key"]))]
-    if dry_run:
-        rsync.insert(1, "--dry-run")
-        rsync.insert(1, "--itemize-changes")
-    r = subprocess.run(rsync + [pub + "/", P["ssh"] + ":"], capture_output=True, text=True)
-    print((r.stdout + r.stderr).strip()[-4000:])
-    if r.returncode != 0:
-        die(f"rsync exited {r.returncode}; live site untouched", 1)
+    for cmd in rsync_cmds(pub, P["ssh"] + ":", " ".join(ssh_opts(P["push_key"])), dry_run):
+        r = subprocess.run(cmd, capture_output=True, text=True)
+        print((r.stdout + r.stderr).strip()[-4000:])
+        if r.returncode != 0:
+            die(f"rsync exited {r.returncode}; live site untouched", 1)
     if dry_run:
         print("dry run: nothing sent, no swap")
         return

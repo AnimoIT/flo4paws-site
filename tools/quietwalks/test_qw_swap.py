@@ -64,11 +64,13 @@ def run_quiet(fn, *a):
     return rc, buf.getvalue()
 
 
-def sync(src, dst):   # what rsync -rt --delete does into the box's staging folder (new inodes)
+def sync(src, dst):   # push's own rsync runs (qw_fr_publish.rsync_cmds) into the fake staging folder
     if shutil.which("rsync"):
         os.makedirs(dst, exist_ok=True)
-        subprocess.run(["rsync", "-rt", "--delete", src + "/", dst + "/"], check=True)
+        for cmd in pub.rsync_cmds(src, dst + "/"):
+            subprocess.run(cmd, check=True, capture_output=True)
     else:
+        print("NOTE: no rsync here; copying instead (the quick-check case is not exercised)")
         if os.path.exists(dst):
             shutil.rmtree(dst)
         shutil.copytree(src, dst)
@@ -100,7 +102,9 @@ try:
         def step(label):
             sys.argv = ["qw-swap", "uk"]
             rc, _ = run_quiet(mod.main)
-            out.append([label, rc, tree(base)])
+            t = tree(base)
+            t.pop("swap.log", None)          # has timestamps; compared below without them
+            out.append([label, rc, t])
 
         step("empty")
         v1(os.path.join(inc, "v1.candidate"), 1000, 100, 10)
