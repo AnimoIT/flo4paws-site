@@ -152,6 +152,14 @@ async function circleRecord(src) {
         pg.w.QWF.value("ch", r("71", 100)) === ch("battue", 100) && pg.w.QWF.value("ch", r("75", 100)) === ch("stalk", 100), [pg.w.QWF.value("ch", r("71", 100)), pg.w.QWF.value("ch", r("75", 100))]);
   let pj = await page(NEW_FR, tcfg("2026-07-01"), files);
   check("1 July, 75 generic stalk; 71 its order (stalk)", pj.w.QWF.value("ch", r("75", 100)) === ch("stalk", 100) && pj.w.QWF.value("ch", r("71", 100)) === ch("stalk", 100));
+  // S397: harvest banner (Beaujolais dates) only where the hand-entered rules apply
+  let ph = await page(NEW_FR, tcfg("2026-09-25"), files);
+  check("25 Sep, before a search: no harvest banner", !ph.banners().includes("qwf-banner-harvest"), ph.banners());
+  ph.w.QWF.pointSet([48.86, 2.35], "Paris"); await new Promise(r => setTimeout(r, 0));
+  check("25 Sep, Paris: no harvest banner (S397)", !ph.banners().includes("qwf-banner-harvest") && ph.banners().includes("Paris (75)"), ph.banners());
+  ph.w.QWF.pointSet([46.43, 4.66], "Cluny"); await new Promise(r => setTimeout(r, 0));
+  check("25 Sep, Cluny: harvest banner", ph.banners().includes("qwf-banner-harvest") && ph.banners().includes("Vendanges"), ph.banners());
+  check("25 Sep, Paris vine row: harvest bump to dogs/people kept", ph.w.QWF.value("pd", [1, 30, 0, 0, 0, 0, 500, "path", [], 0, 70, "75", ""]) > 30);
   let pm = await page(NEW_FR, tcfg("2026-05-10"), files);
   check("May: lead-rule banner nationally", pm.banners().includes("qwf-banner-lead"), pm.banners());
 

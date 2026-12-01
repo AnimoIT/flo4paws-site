@@ -10,7 +10,9 @@
    rules.coverage_depts; every other département gets the generic season (marked "probablement").
    The hunting banner names the département of the visitor's point (nearest commune). forests.json
    comes per tile (QWF.tileLoaded) and is merged; communes.json is national and loads without
-   holding up the map. Without QWF_PAGE.tiles everything is exactly as before (one circle). */
+   holding up the map. Without QWF_PAGE.tiles everything is exactly as before (one circle).
+   S397: in tile mode the grape-harvest banner shows only for 71/69/01 (its dates are the Beaujolais
+   ban des vendanges); vineyard popup notes and the harvest bump to "dogs and people" are unchanged. */
 (function () {
   "use strict";
   var P = window.QWF_PAGE || {};
@@ -341,7 +343,7 @@
         "<p>" + esc(TXT.seasonAdvice) + "</p><p>" + esc(covered ? TXT.rulesHint : TXT.genericAdvice) + "</p></div>");
     }
     if (st.lead_rule) html.push('<div class="qwf-banner qwf-banner-lead">' + esc(TXT.leadBanner) + "</div>");
-    if (harvest) html.push('<div class="qwf-banner qwf-banner-harvest">' + esc(TXT.harvestBanner) + "</div>");
+    if (harvest && covered) html.push('<div class="qwf-banner qwf-banner-harvest">' + esc(TXT.harvestBanner) + "</div>");   // S397
     box.innerHTML = html.join("");
   }
 
