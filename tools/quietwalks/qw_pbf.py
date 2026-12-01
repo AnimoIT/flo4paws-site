@@ -10,8 +10,15 @@ engine runs unchanged with --offline.
         one cache for a region's 30 km circle, split into the engine's 9 fetch
         tiles in Overpass order (the parity test against an Overpass build)
   qw_pbf.py tiles  PBF[,PBF...] REGION_JSON OUT_DIR [--zoom 9] [--margin 3000] [--storage S]
+                   [--bbox S,W,N,E | --tiles GRID_JSON [--use core|margin]]
         one cache folder per slippy-map tile (z/x/y) that the extract touches,
-        each with a tile.json for quietwalks.py's tile mode (QW_TILE)
+        each with a tile.json for quietwalks.py's tile mode (QW_TILE).
+        --tiles (S392) boxes only the tiles of a qw_grid.py grid.json (core: tiles whose
+        core box touches the country; margin: core or margin), not every tile in the
+        PBFs' bbox: Geofabrik's regions reach over the borders (S391-F3)
+  --roads (S392, any mode) also writes roads_<n>.json: the minor roads the walk planner
+        (qw_planner.py) uses as connectors (tertiary, unclassified, residential, service
+        without driveways and parking aisles, ...). The engine never reads them; off by default.
 
 Several PBFs (comma-separated; S390, ruling Q3: France from Geofabrik's region files)
 must share one replication timestamp. They are read one after another into the same
@@ -68,14 +75,17 @@ B_MIL = R(r"^(range|danger_area)$")
 H_HIST = R(r"^(castle|manor|stately_home)$")
 H_PARKNAME = R(r"Country Park|Forest Park", re.I)
 H_PLACE = R(r"^(town|village|hamlet|suburb)$")
+PLANNER_ROADS = R(r"^(tertiary|tertiary_link|unclassified|road|residential|living_street|service|pedestrian)$")
+NO_SERVICE = R(r"^(driveway|parking_aisle|drive-through)$")
 
 
 def _m(rx, v):
     return v is not None and rx.search(v) is not None
 
 
-def make_rules(region):
-    """{query: fn(kind, tags) -> bool}; kind is 'n', 'w' or 'r'. Mirrors quietwalks.QUERIES."""
+def make_rules(region, roads=False):
+    """{query: fn(kind, tags) -> bool}; kind is 'n', 'w' or 'r'. Mirrors quietwalks.QUERIES
+    (plus, with roads=True, the planner's minor roads)."""
     rules = {
         "paths": lambda k, t: k == "w" and (_m(PATH_HW, t.get("highway"))
                                             or ("highway" in t and _m(PROW, t.get("designation")))),
@@ -98,6 +108,10 @@ def make_rules(region):
             lc.setdefault(key, set()).update(vals)
     if lc:
         rules["landcover"] = lambda k, t: any(t.get(key) in vals for key, vals in lc.items())
+    if roads:
+        rules["roads"] = lambda k, t: (k == "w" and _m(PLANNER_ROADS, t.get("highway"))
+                                       and not (t.get("highway") == "service" and _m(NO_SERVICE, t.get("service")))
+                                       and t.get("area") != "yes")
     return rules
 
 
@@ -378,7 +392,8 @@ def scan(pbf, rules, boxes, emit, storage):
 
 
 # ---------------------------------------------------------------- writing
-QUERY_NAMES = ["paths", "features", "cycleroutes", "walkroutes", "bangs", "honeypots", "trailheads", "landcover"]
+QUERY_NAMES = ["paths", "features", "cycleroutes", "walkroutes", "bangs", "honeypots", "trailheads", "landcover",
+               "roads"]
 TYPE_ORDER = {"node": 0, "way": 1, "relation": 2}
 
 
@@ -498,7 +513,7 @@ def main():
         region = json.load(f)
     out = sys.argv[4]
     storage = arg("--storage", "flex_mem")
-    rules = make_rules(region)
+    rules = make_rules(region, roads="--roads" in sys.argv)
     queries = [q for q in QUERY_NAMES if q in rules or q in ROUTE_QUERIES]
     t0 = time.time()
     hdr = headers(pbfs)
@@ -518,22 +533,41 @@ def main():
     elif mode == "tiles":
         z = int(arg("--zoom", "9"))
         margin = float(arg("--margin", "3000"))
-        bb = hdr["bbox"]
-        if "--bbox" in sys.argv:
-            bb = [float(v) for v in arg("--bbox", "").split(",")]
-        x0, y1 = tile_of(z, bb[0], bb[1])
-        x1, y0 = tile_of(z, bb[2], bb[3])
-        keys = [(x, y) for x in range(x0, x1 + 1) for y in range(y0, y1 + 1)]
+        if "--tiles" in sys.argv:
+            if "--bbox" in sys.argv:
+                raise SystemExit("--tiles and --bbox exclude each other")
+            gpath = arg("--tiles", "")
+            use = arg("--use", "core")
+            if use not in ("core", "margin"):
+                raise SystemExit("--use core|margin")
+            with open(gpath, encoding="utf-8") as f:
+                grid = json.load(f)
+            if grid.get("zoom") != z:
+                raise SystemExit(f"{gpath} is a z{grid.get('zoom')} grid, not z{z}")
+            keys = sorted({(t["x"], t["y"]) for t in grid["tiles"] if t["z"] == z
+                           and (t["core_depts"] or (use == "margin" and t["margin_depts"]))})
+            if not keys:
+                raise SystemExit(f"no {use} tiles in {gpath}")
+            log(f"{len(keys)} z{z} tiles from {gpath} (--use {use}), x {keys[0][0]}-{keys[-1][0]}, "
+                f"y {min(k[1] for k in keys)}-{max(k[1] for k in keys)}, margin {margin:.0f} m")
+        else:
+            bb = hdr["bbox"]
+            if "--bbox" in sys.argv:
+                bb = [float(v) for v in arg("--bbox", "").split(",")]
+            x0, y1 = tile_of(z, bb[0], bb[1])
+            x1, y0 = tile_of(z, bb[2], bb[3])
+            keys = [(x, y) for x in range(x0, x1 + 1) for y in range(y0, y1 + 1)]
+            log(f"{len(keys)} z{z} tiles x {x0}-{x1}, y {y0}-{y1}, margin {margin:.0f} m")
         boxes = [((x, y), grow(tile_bounds(z, x, y), margin)) for x, y in keys]
-        log(f"{len(keys)} z{z} tiles x {x0}-{x1}, y {y0}-{y1}, margin {margin:.0f} m")
         spool_root = os.path.join(out, "_spool")
         spool = Spool(spool_root, queries)
         scan_all(pbfs, rules, Boxes(boxes), spool.emit, storage)
         spool.close()
-        written = 0
+        written, nopaths = 0, []
         for i, (x, y) in enumerate(keys):
             els = spool.collect(i, queries)
             if not els.get("paths"):
+                nopaths.append(f"{z}_{x}_{y}")
                 continue
             d = os.path.join(out, f"{z}_{x}_{y}")
             write_cache(os.path.join(d, "cache"), 0, els, queries)
@@ -547,6 +581,8 @@ def main():
             written += 1
         os.rmdir(spool_root) if not os.listdir(spool_root) else None
         log(f"wrote {written} tile caches (tiles with paths)")
+        if "--tiles" in sys.argv and nopaths:
+            log(f"grid tiles without paths, not written: {len(nopaths)}: {' '.join(nopaths)}")
         if len(pbfs) > 1:
             log(f"border duplicates: identical {spool.dup_same}, relations merged {spool.dup_merged}, different {spool.dup_diff}")
     else:
