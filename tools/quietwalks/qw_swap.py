@@ -15,7 +15,8 @@ the live copy and swaps it in, keeping the previous copy as <name>.prev:
   basemap.pmtiles.candidate   -> <live>/basemap.pmtiles (PMTiles header, size down no
                                                        more than 15%)
 
-France (S396) is a TILE region: INCOMING/fr/ holds the whole national tree as qw_fr_publish.py
+France (S396) and England (S403) are TILE regions (England: INCOMING/england/, live under the UK
+web root at tiles/, so the same data host serves both). France (S396) is a TILE region: INCOMING/fr/ holds the whole national tree as qw_fr_publish.py
 staged it (<z_x_y>/<v>/..., tiles.json, optional communes.json and basemap.pmtiles) and stays
 there between publishes, so rsync sends only new tile versions. Every check runs before
 anything changes: each tile's folder rehashes to its <v>, has index.json, starts.json and every
@@ -41,8 +42,10 @@ import time
 
 INCOMING = "/var/lib/qwpush/incoming"
 LIVE = {"uk": "/var/www/quietwalks-data",
-        "fr": "/var/www/quietwalks-fr-data/tuiles"}   # S396: served at soutenirmonchien.fr/balades/donnees/tuiles/
-TILE_REGIONS = ("fr",)
+        "fr": "/var/www/quietwalks-fr-data/tuiles",   # S396: served at soutenirmonchien.fr/balades/donnees/tuiles/
+        "england": "/var/www/quietwalks-data/tiles"}  # S403: served at data.calmerwalks.com/tiles/ (and the
+                                                      # site's /walks/finder-data/tiles/); uk never touches tiles/
+TILE_REGIONS = ("fr", "england")
 MAX_DROP = 0.15
 PRUNE_DAYS = 7
 LOG = "/var/lib/qwpush/qw-swap.log"

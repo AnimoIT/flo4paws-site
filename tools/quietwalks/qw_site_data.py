@@ -106,7 +106,11 @@ def build_postcodes(out_dir):
         os.replace(cache + ".tmp", cache)
     E0, N0 = latlon_to_bng_approx(qw.CENTRE_LAT, qw.CENTRE_LON)
     lim = qw.RADIUS_M + EXTRA_KM * 1000
-    log(f"coverage centre BNG {E0:.0f},{N0:.0f}; keeping postcodes within {lim / 1000:.0f} km")
+    eng = england_scope()
+    if eng:
+        log(f"postcodes_scope england: keeping every postcode with Country_code {ENGLAND_CODE} (no radius cut)")
+    else:
+        log(f"coverage centre BNG {E0:.0f},{N0:.0f}; keeping postcodes within {lim / 1000:.0f} km")
     books, rows = {}, 0
     with zipfile.ZipFile(cache) as z:
         names = [n for n in z.namelist() if n.lower().endswith(".csv") and "/data/csv/" in "/" + n.lower()]
@@ -119,7 +123,12 @@ def build_postcodes(out_dir):
                     if len(r) < 4 or not r[2].strip().isdigit():
                         continue                      # header line or no coordinates
                     E, N = int(r[2]), int(r[3])
-                    if E == 0 or (E - E0) ** 2 + (N - N0) ** 2 > lim * lim:
+                    if E == 0:
+                        continue
+                    if eng:
+                        if len(r) < 5 or r[4].strip() != ENGLAND_CODE:
+                            continue
+                    elif (E - E0) ** 2 + (N - N0) ** 2 > lim * lim:
                         continue
                     pc = r[0].replace(" ", "").upper()
                     if len(pc) < 5:
@@ -139,6 +148,18 @@ def build_postcodes(out_dir):
     os.replace(tmp, dest)
     n = sum(len(b) for b in books.values())
     log(f"postcodes: read {rows} rows, wrote {n} postcodes in {len(books)} district files")
+
+
+ENGLAND_CODE = "E92000001"   # Code-Point Open Country_code for England (ONS)
+
+
+def england_scope():
+    """S403: a region with "postcodes_scope": "england" (the national England tiles) keeps every
+    English postcode and place name, with no radius cut; anything else keeps the coverage circle."""
+    sc = qw.REGION.get("postcodes_scope")
+    if sc not in (None, "circle", "england"):
+        raise SystemExit(f"postcodes_scope must be circle or england, got {sc!r}")
+    return sc == "england"
 
 
 def _download_once(url, cache, what):
@@ -164,6 +185,7 @@ def build_placenames(out_dir):
     cache = _download_once(OPN_URL, os.path.join(qw.CACHE, "opname_csv_gb.zip"), "OS Open Names (CSV, about 100 MB)")
     E0, N0 = latlon_to_bng_approx(qw.CENTRE_LAT, qw.CENTRE_LON)
     lim = qw.RADIUS_M + EXTRA_KM * 1000
+    eng = england_scope()
     seen, kept = 0, {}
     with zipfile.ZipFile(cache) as z:
         cols = OPN_COLS
@@ -175,7 +197,7 @@ def build_placenames(out_dir):
                 cols = [c.strip() for c in first]
         ix = {c: i for i, c in enumerate(cols)}
         need = ["NAME1", "LOCAL_TYPE", "GEOMETRY_X", "GEOMETRY_Y", "COUNTY_UNITARY", "DISTRICT_BOROUGH",
-                "POPULATED_PLACE", "MBR_XMIN", "MBR_YMIN", "MBR_XMAX", "MBR_YMAX"]
+                "POPULATED_PLACE", "MBR_XMIN", "MBR_YMIN", "MBR_XMAX", "MBR_YMAX"] + (["COUNTRY"] if eng else [])
         missing = [c for c in need if c not in ix]
         if missing:
             raise SystemExit("placenames: header lacks " + ", ".join(missing))
@@ -196,7 +218,10 @@ def build_placenames(out_dir):
                         E, N = float(r[ix["GEOMETRY_X"]]), float(r[ix["GEOMETRY_Y"]])
                     except ValueError:
                         continue
-                    if (E - E0) ** 2 + (N - N0) ** 2 > lim * lim:
+                    if eng:
+                        if r[ix["COUNTRY"]].strip() != "England":
+                            continue
+                    elif (E - E0) ** 2 + (N - N0) ** 2 > lim * lim:
                         continue
                     nm = r[ix["NAME1"]].strip()
                     if not nm:
@@ -235,7 +260,7 @@ def build_placenames(out_dir):
     by = {}
     for p in rows:
         by[p[4]] = by.get(p[4], 0) + 1
-    log(f"placenames: read {seen} rows, kept {len(rows)} within {lim / 1000:.0f} km: "
+    log(f"placenames: read {seen} rows, kept {len(rows)} " + ("in England" if eng else f"within {lim / 1000:.0f} km") + ": "
         + ", ".join(f"{k} {v}" for k, v in sorted(by.items())))
 
 

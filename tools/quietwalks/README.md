@@ -312,3 +312,36 @@ URL goes in `~/.config/quietwalks/heartbeat-fr.url` (chmod 600).
 Test: `python3 -I test_qw_fr_refresh.py` (stand-in tools and a fake systemd-run: a good month, nothing
 new, gate refused, engine failing once and for good, push failing, `--no-publish`, retention by
 published runs only, an existing run folder, an older snapshot, low disk, the lock, not root).
+
+## England national build (S403)
+
+England is built the France way from one Geofabrik extract, as z9 tiles, for the Calmer Walks app
+(`regions/england.json`; the engine `quietwalks_tiles.py` is unchanged). The Bingham circle
+(`regions/uk.json`) and the flo4paws.co.uk finder are unchanged.
+
+- **Grid:** `qw_grid.py grid-poly england.poly OUT --name england` (Geofabrik's outline, saved next to
+  the PBF), then after the first `qw_pbf.py tiles`, `qw_grid.py prune GRID TILES_M OUT`: core tiles
+  without paths (sea inside the outline's coastal strip) become margin-only, so the national gate
+  expects exactly the tiles that hold paths. First build: 128 core tiles, 32 empty, 96 kept.
+- **Crops, yearly:** `qw_crome.py pull OUT` takes the seven scarer codes from the national collection
+  `Crop_Map_of_England_2024` (server filter `prob >= 0.4 OR prob IS NULL`; hexagons seen must equal
+  numberMatched; a refused pull leaves nothing). `qw_crome.py tiles OUT GRID YEARLY` writes
+  `YEARLY/<z_x_y>/cache/crome_England_<code>.json`, which the engine reads offline as county
+  "England". First pull (9 Dec 2026): 1,006,866 hexagons in 43 min.
+- **OSM, monthly:** `qw_pbf.py tiles england-latest.osm.pbf regions/england.json TILES_M --zoom 9
+  --margin 3000 --tiles GRID --use core --roads` (45 min, peak 2.98 GiB: give it 4G), then copy the
+  seven crop files into each tile's cache and run the engine per tile with `--region england
+  --offline` (96 tiles in 15.5 min on 2 workers).
+- **National pass:** `qw_fr_national.py dedupe`, `index DST --region england`, `gate DST GRID [PREV]`.
+- **Publish:** `qw_fr_publish.py stage ENG_V1 PUB [--basemap FILE]`, then
+  `qw_fr_publish.py push PUB --region england` (keys `qw_push_england` / `qw_swap_england`); the box
+  runs `qw-swap england`, a tile region whose web root is `/var/www/quietwalks-data/tiles`
+  (`data.calmerwalks.com/tiles/`). `qw-swap uk` never touches `tiles/`.
+- **Postcodes and place names:** `postcodes_scope: "england"` keeps every English postcode (Code-Point
+  Open `Country_code` E92000001) and English place name (OS Open Names `COUNTRY`), with no radius cut.
+  `QW_REGION=england qw_site_data.py postcodes|placenames OUT`, published through the UK route
+  (`postcodes.candidate`, `qw-swap uk`), so the site's finder gets them too.
+- **Basemap:** `basemap_bbox` England, `basemap_maxzoom` 14 (ruled S403), published with the tiles.
+
+Tests: `python3 -I test_grid_poly.py`, `test_crome.py`, `test_site_data_england.py`;
+`test_qw_swap.py OLD_QW_SWAP_PY` covers the england tile region (needs rsync).
