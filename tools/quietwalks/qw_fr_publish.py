@@ -2,7 +2,7 @@
 """Quiet Walks France: publish a national tree to the web box (S396). Standard library only.
 
     python3 qw_fr_publish.py stage FR_V1 PUB [--communes FILE] [--basemap FILE]
-    python3 qw_fr_publish.py push PUB [--dry-run]
+    python3 qw_fr_publish.py push PUB [--dry-run] [--region fr|england]
 
 stage: build PUB, the tree as the web serves it, from a gated national tree (qw_fr_national.py
        FR_V1 with tiles.json and gate.json PASS). Every file is a HARD LINK (no copy, no disk):
@@ -131,12 +131,12 @@ def rsync_cmds(pub, dest, rsh=None, dry_run=False):
     return [base + ["--delete", pub.rstrip("/") + "/", dest], base + ["--checksum"] + ctrl + [dest]]
 
 
-def cmd_push(pub, dry_run=False):
+def cmd_push(pub, dry_run=False, region_id="fr"):
     pub = os.path.abspath(pub)
-    region = json.load(open(os.path.join(HERE, "regions", "fr.json"), encoding="utf-8"))
+    region = json.load(open(os.path.join(HERE, "regions", region_id + ".json"), encoding="utf-8"))
     P = region.get("publish")
     if not P or not all(P.get(k) for k in ("ssh", "push_key", "swap_key")):
-        die("regions/fr.json has no publish block (ssh, push_key, swap_key)")
+        die(f"regions/{region_id}.json has no publish block (ssh, push_key, swap_key)")
     if not os.path.isfile(os.path.join(pub, "tiles.json")):
         die(f"{pub}/tiles.json missing: stage first")
     for cmd in rsync_cmds(pub, P["ssh"] + ":", " ".join(ssh_opts(P["push_key"])), dry_run):
@@ -167,12 +167,15 @@ def main(argv):
             return v
         return None
     communes, basemap = opt("--communes"), opt("--basemap")
+    region_id = opt("--region") or "fr"          # S403: England is --region england
+    if region_id not in ("fr", "england"):
+        raise SystemExit(f"--region fr|england, got {region_id!r}")
     dry = "--dry-run" in argv
     argv = [a for a in argv if a != "--dry-run"]
     if len(argv) == 3 and argv[0] == "stage":
         cmd_stage(argv[1], argv[2], communes, basemap)
     elif len(argv) == 2 and argv[0] == "push":
-        cmd_push(argv[1], dry)
+        cmd_push(argv[1], dry, region_id)
     else:
         raise SystemExit(__doc__)
     return 0

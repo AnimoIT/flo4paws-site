@@ -1,0 +1,38 @@
+{
+ "id": "england",
+ "place_name": "England",
+ "centre": [
+  52.952,
+  -0.953
+ ],
+ "radius_m": 30000,
+ "note": "S403: England's national z9 tile build. The engine runs in tile mode (QW_TILE), so centre and radius_m are placeholders the tile replaces. Crops: qw_crome.py writes cache/crome_England_<code>.json per tile, read offline. Ruled S403: basemap z14; postcodes and place names England-wide (postcodes_scope england) through the uk route.",
+ "cache": "cache",
+ "out": "out",
+ "places": "codepoint",
+ "crops": {
+  "source": "crome",
+  "counties": [
+   "England"
+  ]
+ },
+ "attribution": "Map data © OpenStreetMap contributors (ODbL). Crop data: Rural Payments Agency CROME 2024, Open Government Licence.",
+ "quarterly_site_data": false,
+ "local_data": "data/england",
+ "max_age_days": 40,
+ "postcodes_scope": "england",
+ "basemap_bbox": [
+  -7.2,
+  49.5,
+  2.3,
+  56.1
+ ],
+ "basemap_maxzoom": 14,
+ "public_index": "https://data.calmerwalks.com/tiles/tiles.json",
+ "publish": {
+  "ssh": "qwpush@204.168.132.118",
+  "push_key": "~/.ssh/qw_push_england",
+  "swap_key": "~/.ssh/qw_swap_england",
+  "note": "S403: qw_fr_publish.py push PUB --region england. Box: rrsync -wo /var/lib/qwpush/incoming/england and qw-swap england; web root /var/www/quietwalks-data/tiles (data.calmerwalks.com/tiles/). England-wide postcodes and _places.json go through the uk route (postcodes.candidate, qw-swap uk)."
+ }
+}

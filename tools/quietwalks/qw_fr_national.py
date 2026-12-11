@@ -2,7 +2,7 @@
 """Quiet Walks France: national pass over one monthly engine run (S394).
 
     qw_fr_national.py dedupe SRC DST
-    qw_fr_national.py index DST
+    qw_fr_national.py index DST [--region fr|england]
     qw_fr_national.py gate DST GRID_JSON [PREV_TILES_JSON]
 
 dedupe: SRC is a monthly tile tree (BASE/tiles_m: <z_x_y>/tile.json and <z_x_y>/v1/...).
@@ -103,7 +103,7 @@ def plan(src, names):
             if not (isinstance(s, list) and len(s) == 5):
                 die(f"{t} start {i}: expected [lat, lon, name, flags, path_ids_delta]")
             A.append((s[0], s[1], t, i, start_class(s[3]), len(s[4]), s[2]))
-    # cells >= 1 km in both directions over France's latitudes (41-51.5 N)
+    # cells >= 1 km in both directions over France's and England's latitudes (41-56 N: 0.02 deg lon >= 1.24 km)
     H = collections.defaultdict(list)
     cell = lambda a: (int(a[0] // 0.01), int(a[1] // 0.02))
     for k, a in enumerate(A):
@@ -237,7 +237,7 @@ def tile_entry(dst, t):
     }
 
 
-def cmd_index(dst):
+def cmd_index(dst, region="fr"):
     dst = os.path.abspath(dst)
     dd = os.path.join(dst, "dedupe.json")
     if not os.path.isfile(dd):
@@ -261,7 +261,7 @@ def cmd_index(dst):
     out = {
         "format": 1,
         "zoom": 9,
-        "region": "fr",
+        "region": region,
         "built": max(b for b in built if b),
         "pbf_timestamp": stamps.pop(),
         "start_radius_m": radii.pop(),
@@ -386,6 +386,8 @@ def main(argv):
         cmd_dedupe(argv[2], argv[3])
     elif len(argv) == 3 and argv[1] == "index":
         cmd_index(argv[2])
+    elif len(argv) == 5 and argv[1] == "index" and argv[3] == "--region" and re.match(r"^[a-z]+$", argv[4]):
+        cmd_index(argv[2], argv[4])     # S403: England is --region england; France stays the default
     elif len(argv) in (4, 5) and argv[1] == "gate":
         cmd_gate(argv[2], argv[3], argv[4] if len(argv) == 5 else None)
     else:

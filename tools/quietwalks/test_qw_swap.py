@@ -353,6 +353,26 @@ try:
     sys.argv = ["qw-swap", "fr"]
     rc, out = run_quiet(new.main)
     check("main() dispatches fr to the tile swap", rc == 0 and "already live" in out, out)
+
+    # S403: England is a tile region under the UK web root (tiles/); the UK's own files stay as they are
+    ukroot = os.path.join(tmp, "eng", "www", "quietwalks-data")
+    os.makedirs(os.path.join(ukroot, "v1"))
+    jdump({"marker": "uk"}, os.path.join(ukroot, "v1", "index.json"))
+    uk_before = tree(ukroot)
+    new.LIVE = dict(new.LIVE, england=os.path.join(ukroot, "tiles"), uk=ukroot)
+    os.makedirs(os.path.join(new.INCOMING, "england"))
+    sync(P1, os.path.join(new.INCOMING, "england"))
+    os.remove(os.path.join(new.INCOMING, "england", "communes.json"))
+    check("england is a tile region", "england" in new.TILE_REGIONS and new.LIVE["england"].endswith("/tiles"))
+    sys.argv = ["qw-swap", "england"]
+    rc, out = run_quiet(new.main)
+    check("england: first publish swapped under tiles/", rc == 0 and "3 new tile versions" in out
+          and os.path.isfile(os.path.join(ukroot, "tiles", "tiles.json")), out)
+    after = tree(ukroot)
+    check("england: the UK web root's own files unchanged", {k: v for k, v in after.items() if not k.startswith("tiles/")} == uk_before)
+    sys.argv = ["qw-swap", "uk"]
+    rc, out = run_quiet(new.main)
+    check("uk with no candidates: nothing to swap, tiles/ untouched", rc == 0 and "nothing to swap" in out and tree(ukroot) == after, out)
 finally:
     shutil.rmtree(tmp)
 print("ALL PASS" if not fails else f"{len(fails)} FAILED: {fails}")
